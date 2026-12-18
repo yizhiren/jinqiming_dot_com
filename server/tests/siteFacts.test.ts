@@ -221,6 +221,67 @@ describe('fetchSiteFacts and syncAllSiteFacts', () => {
     expect(await fetchSiteFacts('https://strjson.example', 5, mockFetch as typeof fetch, 0)).toEqual([]);
   });
 
+  it('fetches explicit endpoint URLs directly without probing fallback paths', async () => {
+    const requested: string[] = [];
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      if (url === 'https://direct.example/search.json') {
+        return new Response(
+          JSON.stringify([
+            {
+              title: 'Direct Search Post',
+              url: '/posts/direct/',
+              content: '<p>当配置了明确的 search.json 路径时直接拉取，不浪费多余探测请求也不误降级到首页。</p>',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url === 'http://app.example:8088/facts.json') {
+        return new Response(
+          JSON.stringify([
+            {
+              title: 'Direct App Fact',
+              url: '/',
+              content: '当配置了明确的 facts.json 路径时直接解析为站点知识条目并保持端口不变。',
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://docs.example/llms.txt') {
+        return new Response(
+          '# Direct Docs\n直接配置的 llms.txt 地址无需再尝试 facts.json 或 HTML 兜底解析。',
+          { status: 200 }
+        );
+      }
+      if (url === 'https://feed.example/atom.xml') {
+        return new Response(
+          '<feed><entry><title>Direct Atom</title><link href="/a1"/><summary>直接配置 Atom XML 订阅地址并提取完整文章摘要用于知识库检索。</summary></entry></feed>',
+          { status: 200 }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const searchRecs = await fetchSiteFacts('https://direct.example/search.json', 5, mockFetch as typeof fetch, 0);
+    const appRecs = await fetchSiteFacts('http://app.example:8088/facts.json', 5, mockFetch as typeof fetch, 0);
+    const llmsRecs = await fetchSiteFacts('https://docs.example/llms.txt', 5, mockFetch as typeof fetch, 0);
+    const feedRecs = await fetchSiteFacts('https://feed.example/atom.xml', 5, mockFetch as typeof fetch, 0);
+
+    expect(requested).toEqual([
+      'https://direct.example/search.json',
+      'http://app.example:8088/facts.json',
+      'https://docs.example/llms.txt',
+      'https://feed.example/atom.xml',
+    ]);
+    expect(searchRecs[0].topic).toBe('博客文章：Direct Search Post');
+    expect(appRecs[0].topic).toBe('站点知识：Direct App Fact');
+    expect(llmsRecs[0].topic).toBe('站点知识：Direct Docs');
+    expect(feedRecs[0].topic).toBe('博客文章：Direct Atom');
+  });
+
   it('falls back to /llms.txt before /search.json when /facts.json is absent', async () => {
     const llms = '# Demo App\n这是一个基于代理工作流的开源自动化工具，支持本地部署与插件扩展。';
     const mockFetch = async (input: RequestInfo | URL) => {

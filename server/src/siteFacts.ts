@@ -17,6 +17,7 @@ const FEED_CANDIDATE_PATHS = ['/rss.xml', '/atom.xml', '/feed.xml', '/index.xml'
 const MIN_CONTENT_CHARS = 30;
 const CHUNK_CHAR_LIMIT = 460;
 const MAX_CHUNKS_PER_ARTICLE = 3;
+const MAX_FETCH_ATTEMPTS = 5;
 
 function decodeHtmlEntities(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/gi, (match) => {
@@ -232,10 +233,10 @@ async function fetchTextWithTimeout(
   timeoutMs = 45000,
   retryDelayMs = 1200
 ): Promise<string | null> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
     const result = await fetchOnce(url, fetchImpl, timeoutMs);
     if (result.text !== null) return result.text;
-    if (!result.retryable || attempt === 2) return null;
+    if (!result.retryable || attempt === MAX_FETCH_ATTEMPTS - 1) return null;
     await delayMs(retryDelayMs);
   }
   return null;
@@ -304,12 +305,24 @@ async function tryJsonIndex(
 
 async function tryLlmsTxt(
   origin: string,
+  llmsPath: string,
   maxRecords: number,
   fetchImpl: typeof fetch,
   retryDelayMs: number
 ): Promise<MemoryRecord[]> {
-  const md = await fetchTextWithTimeout(`${origin}/llms.txt`, fetchImpl, 45000, retryDelayMs);
+  const md = await fetchTextWithTimeout(`${origin}${llmsPath}`, fetchImpl, 45000, retryDelayMs);
   return md ? recordsFromLlmsTxt(origin, md, maxRecords) : [];
+}
+
+async function tryFeedXmlPath(
+  origin: string,
+  feedPath: string,
+  maxRecords: number,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<MemoryRecord[]> {
+  const xml = await fetchTextWithTimeout(`${origin}${feedPath}`, fetchImpl, 45000, retryDelayMs);
+  return xml ? recordsFromFeedXml(origin, xml, maxRecords) : [];
 }
 
 async function tryFeedXml(
@@ -319,12 +332,41 @@ async function tryFeedXml(
   retryDelayMs: number
 ): Promise<MemoryRecord[]> {
   for (const feedPath of FEED_CANDIDATE_PATHS) {
-    const xml = await fetchTextWithTimeout(`${origin}${feedPath}`, fetchImpl, 45000, retryDelayMs);
-    if (!xml) continue;
-    const records = recordsFromFeedXml(origin, xml, maxRecords);
+    const records = await tryFeedXmlPath(origin, feedPath, maxRecords, fetchImpl, retryDelayMs);
     if (records.length > 0) return records;
   }
   return [];
+}
+
+type DirectKind = 'facts-json' | 'search-json' | 'llms-txt' | 'feed-xml';
+
+function detectDirectKind(pathname: string): DirectKind | null {
+  const lower = pathname.toLowerCase();
+  if (lower.endsWith('/facts.json')) return 'facts-json';
+  if (lower.endsWith('.json')) return 'search-json';
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'llms-txt';
+  if (lower.endsWith('.xml')) return 'feed-xml';
+  return null;
+}
+
+async function fetchDirectEndpoint(
+  parsed: URL,
+  kind: DirectKind,
+  maxRecords: number,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<MemoryRecord[]> {
+  const pathWithQuery = `${parsed.pathname}${parsed.search}`;
+  if (kind === 'facts-json') {
+    return tryJsonIndex(parsed.origin, pathWithQuery, '站点知识：', maxRecords, fetchImpl, retryDelayMs);
+  }
+  if (kind === 'search-json') {
+    return tryJsonIndex(parsed.origin, pathWithQuery, '博客文章：', maxRecords, fetchImpl, retryDelayMs);
+  }
+  if (kind === 'llms-txt') {
+    return tryLlmsTxt(parsed.origin, pathWithQuery, maxRecords, fetchImpl, retryDelayMs);
+  }
+  return tryFeedXmlPath(parsed.origin, pathWithQuery, maxRecords, fetchImpl, retryDelayMs);
 }
 
 export async function fetchSiteFacts(
@@ -333,7 +375,13 @@ export async function fetchSiteFacts(
   fetchImpl: typeof fetch = fetch,
   retryDelayMs = 1200
 ): Promise<MemoryRecord[]> {
-  const origin = new URL(siteUrl).origin;
+  const parsed = new URL(siteUrl);
+  const directKind = detectDirectKind(parsed.pathname);
+  if (directKind) {
+    return fetchDirectEndpoint(parsed, directKind, maxRecords, fetchImpl, retryDelayMs);
+  }
+
+  const origin = parsed.origin;
   const fromFacts = await tryJsonIndex(
     origin,
     '/facts.json',
@@ -344,7 +392,7 @@ export async function fetchSiteFacts(
   );
   if (fromFacts.length > 0) return fromFacts;
 
-  const fromLlms = await tryLlmsTxt(origin, maxRecords, fetchImpl, retryDelayMs);
+  const fromLlms = await tryLlmsTxt(origin, '/llms.txt', maxRecords, fetchImpl, retryDelayMs);
   if (fromLlms.length > 0) return fromLlms;
 
   const fromSearch = await tryJsonIndex(
