@@ -295,9 +295,11 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
 
     # Optional technical anchor style-transfer pairs (prevents catastrophic forgetting on work facts)
     tech_anchors_file = judged_dir / "tech_anchors.json"
+    tech_anchors: list[dict[str, Any]] = []
     tech_samples: list[dict[str, Any]] = []
     if tech_anchors_file.exists():
-        for anchor in json.loads(tech_anchors_file.read_text(encoding="utf-8")):
+        tech_anchors = json.loads(tech_anchors_file.read_text(encoding="utf-8"))
+        for anchor in tech_anchors:
             turns = [
                 {"role": "user", "content": anchor["user"]},
                 {"role": "assistant", "content": anchor["assistant"]},
@@ -317,7 +319,16 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
 
     _write_jsonl(dataset_dir / "train.jsonl", train_samples)
     _write_jsonl(dataset_dir / "valid.jsonl", valid_samples)
-    _write_review_doc(dataset_dir / "REVIEW_DATASET.md", kept_entries, kept_by_mode, drop_reasons, len(tech_samples), len(train_samples), len(valid_samples))
+    _write_review_doc(
+        dataset_dir / "REVIEW_DATASET.md",
+        kept_entries,
+        kept_by_mode,
+        drop_reasons,
+        tech_anchors,
+        len(tech_samples),
+        len(train_samples),
+        len(valid_samples),
+    )
 
     return {
         "keptSessions": len(kept_entries),
@@ -335,11 +346,34 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def _append_drop_reason_table(lines: list[str], drop_reasons: Counter[str]) -> None:
+    if not drop_reasons:
+        return
+    lines.extend(["## 淘汰原因统计", "", "| 淘汰原因 | 拦截段数 |", "| :--- | ---: |"])
+    for reason, count in drop_reasons.most_common():
+        lines.append(f"| `{reason}` | {count} |")
+    lines.append("")
+
+
+def _append_tech_anchors_section(lines: list[str], tech_anchors: list[dict[str, Any]]) -> None:
+    if not tech_anchors:
+        return
+    lines.extend([f"## 技术/作品风格改写锚点（{len(tech_anchors)} 条）", ""])
+    for idx, anchor in enumerate(tech_anchors, start=1):
+        lines.append(f"### 锚点 {idx}")
+        lines.append(f"- **提问**：{anchor['user']}")
+        if anchor.get("ai_draft"):
+            lines.append(f"- *AI 反向草稿（Stage 1 模拟输入）*：{anchor['ai_draft']}")
+        lines.append(f"- **风格目标回复**：{anchor['assistant']}")
+        lines.append("")
+
+
 def _write_review_doc(
     path: Path,
     kept_entries: list[dict[str, Any]],
     kept_by_mode: Counter[str],
     drop_reasons: Counter[str],
+    tech_anchors: list[dict[str, Any]],
     tech_sample_count: int,
     train_count: int,
     valid_count: int,
@@ -349,11 +383,13 @@ def _write_review_doc(
         "",
         f"- **通过精审的真实微信多轮对话**：`{len(kept_entries)}` 段（按模式分布：`{dict(kept_by_mode)}`）",
         f"- **已拦截淘汰的候选段数**：`{sum(drop_reasons.values())}` 段",
-        f"- **技术/作品防失智改写锚点**：`{tech_sample_count}` 条样本",
+        f"- **技术/作品防失智改写锚点**：`{len(tech_anchors)}` 组（产出 `{tech_sample_count}` 条训练样本）",
         f"- **最终产出训练样本**：`train.jsonl` (`{train_count}` 条) + `valid.jsonl` (`{valid_count}` 条)",
-        "- **原话保真保证**：所有 `assistant` 回复均按 ID 关联回原始微信文本，**未经任何 AI 改写**。",
+        "- **原话保真保证**：所有微信 `assistant` 回复均按 ID 关联回原始导出文本，**未经任何 AI 改写**。",
         "",
     ]
+    _append_drop_reason_table(lines, drop_reasons)
+
     by_mode: dict[str, list[dict[str, Any]]] = {}
     for entry in kept_entries:
         by_mode.setdefault(entry["mode"], []).append(entry)
@@ -368,6 +404,8 @@ def _write_review_doc(
             if entry["ai_draft"]:
                 lines.append(f"- *AI 反向草稿（Stage 1 模拟输入）*：{entry['ai_draft']}")
             lines.append("")
+
+    _append_tech_anchors_section(lines, tech_anchors)
     path.write_text("\n".join(lines), encoding="utf-8")
 
 

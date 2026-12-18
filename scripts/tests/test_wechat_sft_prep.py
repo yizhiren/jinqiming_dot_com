@@ -138,6 +138,33 @@ class WeChatSftPrepTests(unittest.TestCase):
             for row in train_rows:
                 self.assertEqual(row["messages"][-1]["content"], "哦 不太想去")
             self.assertTrue((root / "REVIEW_DATASET.md").exists())
+            review_md = (root / "REVIEW_DATASET.md").read_text(encoding="utf-8")
+            self.assertIn("private name and money", review_md)
+
+    def test_assemble_renders_tech_anchors_and_drop_summary_in_review_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw_dir = root / "raw"
+            judged_dir = root / "judged"
+            raw_dir.mkdir(parents=True)
+            judged_dir.mkdir(parents=True)
+            (raw_dir / "work_candidates.json").write_text("[]", encoding="utf-8")
+            (judged_dir / "work_judged.json").write_text("[]", encoding="utf-8")
+            anchors = [
+                {
+                    "user": "你的框架怎么部署？",
+                    "ai_draft": "你好！直接用 Docker 一键部署就可以啦！",
+                    "assistant": "单容器直接跑，配置丢 instance/ 里就行。",
+                }
+            ]
+            (judged_dir / "tech_anchors.json").write_text(json.dumps(anchors, ensure_ascii=False), encoding="utf-8")
+
+            summary = wsp.assemble_dataset(root, valid_ratio=0.0)
+            self.assertEqual(summary["techSamples"], 2)
+            review_md = (root / "REVIEW_DATASET.md").read_text(encoding="utf-8")
+            self.assertIn("技术/作品风格改写锚点", review_md)
+            self.assertIn("你的框架怎么部署？", review_md)
+            self.assertIn("单容器直接跑，配置丢 instance/ 里就行。", review_md)
 
 
 if __name__ == "__main__":
