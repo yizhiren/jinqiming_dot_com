@@ -269,7 +269,9 @@ def _build_training_samples_for_session(
     return samples
 
 
-def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42) -> dict[str, Any]:
+def _load_kept_entries(
+    dataset_dir: Path,
+) -> tuple[list[dict[str, Any]], Counter[str], Counter[str]]:
     raw_dir = dataset_dir / "raw"
     judged_dir = dataset_dir / "judged"
 
@@ -292,6 +294,35 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
                 kept_by_mode[item["mode"]] += 1
             else:
                 drop_reasons[str(j.get("reason", "filtered"))] += 1
+    return kept_entries, kept_by_mode, drop_reasons
+
+
+def _split_and_write_jsonl(
+    out_dir: Path, samples: list[dict[str, Any]], valid_ratio: float, seed: int
+) -> tuple[int, int]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rng = random.Random(seed)
+    shuffled = list(samples)
+    rng.shuffle(shuffled)
+    valid_count = int(len(shuffled) * valid_ratio) if valid_ratio > 0 else 0
+    valid_samples = shuffled[:valid_count]
+    train_samples = shuffled[valid_count:]
+    _write_jsonl(out_dir / "train.jsonl", train_samples)
+    _write_jsonl(out_dir / "valid.jsonl", valid_samples)
+    return len(train_samples), len(valid_samples)
+
+
+def _format_scheme1_system(mode_id: str, facts: list[str]) -> str:
+    clean_facts = [f.strip() for f in facts if f and f.strip()]
+    if not clean_facts:
+        return f"mode:{mode_id}"
+    bullets = "\n".join(f"- {f}" for f in clean_facts)
+    return f"mode:{mode_id}\n\n[已知事实]\n{bullets}"
+
+
+def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42) -> dict[str, Any]:
+    judged_dir = dataset_dir / "judged"
+    kept_entries, kept_by_mode, drop_reasons = _load_kept_entries(dataset_dir)
 
     # Optional technical anchor style-transfer pairs (prevents catastrophic forgetting on work facts)
     tech_anchors_file = judged_dir / "tech_anchors.json"
@@ -311,14 +342,7 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
         all_samples.extend(_build_training_samples_for_session(entry["mode"], entry["turns"], entry["ai_draft"]))
     all_samples.extend(tech_samples)
 
-    rng = random.Random(seed)
-    rng.shuffle(all_samples)
-    valid_count = int(len(all_samples) * valid_ratio) if valid_ratio > 0 else 0
-    valid_samples = all_samples[:valid_count]
-    train_samples = all_samples[valid_count:]
-
-    _write_jsonl(dataset_dir / "train.jsonl", train_samples)
-    _write_jsonl(dataset_dir / "valid.jsonl", valid_samples)
+    train_count, valid_count = _split_and_write_jsonl(dataset_dir, all_samples, valid_ratio, seed)
     _write_review_doc(
         dataset_dir / "REVIEW_DATASET.md",
         kept_entries,
@@ -326,8 +350,8 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
         drop_reasons,
         tech_anchors,
         len(tech_samples),
-        len(train_samples),
-        len(valid_samples),
+        train_count,
+        valid_count,
     )
 
     return {
@@ -335,8 +359,67 @@ def assemble_dataset(dataset_dir: Path, valid_ratio: float = 0.1, seed: int = 42
         "droppedSessions": sum(drop_reasons.values()),
         "keptByMode": dict(kept_by_mode),
         "techSamples": len(tech_samples),
-        "trainSamples": len(train_samples),
-        "validSamples": len(valid_samples),
+        "trainSamples": train_count,
+        "validSamples": valid_count,
+    }
+
+
+def assemble_scheme1_dataset(
+    dataset_dir: Path,
+    out_dir: Path,
+    valid_ratio: float = 0.1,
+    seed: int = 42,
+    distractor_count: int = 8,
+) -> dict[str, Any]:
+    judged_dir = dataset_dir / "judged"
+    kept_entries, kept_by_mode, drop_reasons = _load_kept_entries(dataset_dir)
+
+    anchors_file = judged_dir / "rag_anchors_scheme1.json"
+    rag_anchors: list[dict[str, Any]] = (
+        json.loads(anchors_file.read_text(encoding="utf-8")) if anchors_file.exists() else []
+    )
+
+    all_samples: list[dict[str, Any]] = [
+        {"messages": [{"role": "system", "content": f"mode:{entry['mode']}"}, *entry["turns"]]}
+        for entry in kept_entries
+    ]
+
+    # Add grounded RAG fact-QA + refusal samples matching production single-pass format
+    fact_pool: list[str] = []
+    for anchor in rag_anchors:
+        facts = [str(f) for f in anchor.get("facts", []) if str(f).strip()]
+        fact_pool.extend(facts)
+        sys_prompt = _format_scheme1_system(str(anchor.get("mode", "work")), facts)
+        all_samples.append(
+            {
+                "messages": [
+                    {"role": "system", "content": sys_prompt},
+                    {"role": "user", "content": anchor["user"]},
+                    {"role": "assistant", "content": anchor["assistant"]},
+                ]
+            }
+        )
+
+    # RAFT robustness: pair a few casual chats with an irrelevant fact so LoRA ignores stray RAG hits
+    added_distractors = 0
+    if distractor_count > 0 and fact_pool and kept_entries:
+        rng = random.Random(seed + 7)
+        picks = rng.sample(kept_entries, min(distractor_count, len(kept_entries)))
+        for entry in picks:
+            stray_fact = rng.choice(fact_pool)
+            sys_prompt = _format_scheme1_system(entry["mode"], [stray_fact])
+            all_samples.append({"messages": [{"role": "system", "content": sys_prompt}, *entry["turns"]]})
+            added_distractors += 1
+
+    train_count, valid_count = _split_and_write_jsonl(out_dir, all_samples, valid_ratio, seed)
+    return {
+        "keptSessions": len(kept_entries),
+        "droppedSessions": sum(drop_reasons.values()),
+        "keptByMode": dict(kept_by_mode),
+        "ragAnchors": len(rag_anchors),
+        "raftDistractors": added_distractors,
+        "trainSamples": train_count,
+        "validSamples": valid_count,
     }
 
 
@@ -424,9 +507,15 @@ def main() -> int:
     ex.add_argument("--max-per-chat", type=int, default=12)
     ex.add_argument("--shard-size", type=int, default=80)
 
-    asm = sub.add_parser("assemble", help="Assemble judged shards into train.jsonl, valid.jsonl, and REVIEW_DATASET.md")
+    asm = sub.add_parser("assemble", help="Assemble judged shards into Scheme-2 train.jsonl, valid.jsonl, and REVIEW_DATASET.md")
     asm.add_argument("--dataset-dir", default="./instance/lora_dataset")
     asm.add_argument("--valid-ratio", type=float, default=0.1)
+
+    asm1 = sub.add_parser("assemble-scheme1", help="Assemble single-pass Scheme-1 dataset (RAG facts + direct multi-turn WeChat)")
+    asm1.add_argument("--dataset-dir", default="./instance/lora_dataset")
+    asm1.add_argument("--out-dir", default="./instance/lora_dataset_scheme1")
+    asm1.add_argument("--valid-ratio", type=float, default=0.1)
+    asm1.add_argument("--distractor-count", type=int, default=8)
 
     args = parser.parse_args()
     if args.cmd == "extract":
@@ -442,6 +531,16 @@ def main() -> int:
             shard_size=args.shard_size,
         )
         print("EXTRACTED_RAW_CANDIDATES:", json.dumps(counts, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "assemble-scheme1":
+        summary = assemble_scheme1_dataset(
+            dataset_dir=Path(args.dataset_dir).expanduser().resolve(),
+            out_dir=Path(args.out_dir).expanduser().resolve(),
+            valid_ratio=args.valid_ratio,
+            distractor_count=args.distractor_count,
+        )
+        print("ASSEMBLED_SCHEME1:", json.dumps(summary, ensure_ascii=False))
         return 0
 
     summary = assemble_dataset(Path(args.dataset_dir).expanduser().resolve(), valid_ratio=args.valid_ratio)

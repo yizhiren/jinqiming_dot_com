@@ -166,6 +166,78 @@ class WeChatSftPrepTests(unittest.TestCase):
             self.assertIn("你的框架怎么部署？", review_md)
             self.assertIn("单容器直接跑，配置丢 instance/ 里就行。", review_md)
 
+    def test_assemble_scheme1_omits_rewrite_and_injects_rag_facts_in_system(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw_dir = root / "raw"
+            judged_dir = root / "judged"
+            out_dir = root / "scheme1_out"
+            raw_dir.mkdir(parents=True)
+            judged_dir.mkdir(parents=True)
+
+            raw_items = [
+                {
+                    "id": "sft-partner-0001",
+                    "mode": "partner",
+                    "turns": [
+                        {"role": "user", "content": "晚上吃啥"},
+                        {"role": "assistant", "content": "随便吃点"},
+                    ],
+                }
+            ]
+            judged_items = [
+                {
+                    "id": "sft-partner-0001",
+                    "keep": True,
+                    "reason": "ok",
+                    "ai_draft": "晚上我们可以去吃火锅或者日料呀！",
+                }
+            ]
+            rag_anchors = [
+                {
+                    "mode": "work",
+                    "facts": ["画匠（huajiang.tv）是自主 Agent 驱动的 AI 影片创作工作台。"],
+                    "user": "画匠是什么？",
+                    "assistant": "自主 Agent 驱动的 AI 影片工作台，域名 huajiang.tv。",
+                },
+                {
+                    "mode": "work",
+                    "facts": [],
+                    "user": "帮我写个冒泡排序",
+                    "assistant": "不代写通用代码，这里只聊我自己的项目和架构。",
+                },
+            ]
+            (raw_dir / "partner_candidates.json").write_text(json.dumps(raw_items, ensure_ascii=False), encoding="utf-8")
+            (judged_dir / "partner_judged.json").write_text(json.dumps(judged_items, ensure_ascii=False), encoding="utf-8")
+            (judged_dir / "rag_anchors_scheme1.json").write_text(json.dumps(rag_anchors, ensure_ascii=False), encoding="utf-8")
+
+            summary = wsp.assemble_scheme1_dataset(
+                dataset_dir=root,
+                out_dir=out_dir,
+                valid_ratio=0.0,
+                distractor_count=0,
+            )
+            self.assertEqual(summary["keptSessions"], 1)
+            self.assertEqual(summary["ragAnchors"], 2)
+            self.assertEqual(summary["trainSamples"], 3)
+
+            train_rows = [
+                json.loads(line)
+                for line in (out_dir / "train.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            sys_prompts = [r["messages"][0]["content"] for r in train_rows]
+            # No |rewrite tags and no <draft> blocks in Scheme 1
+            for row in train_rows:
+                self.assertNotIn("|rewrite", row["messages"][0]["content"])
+                for m in row["messages"]:
+                    self.assertNotIn("<draft>", m["content"])
+            self.assertIn("mode:partner", sys_prompts)
+            self.assertTrue(any("[已知事实]" in sp and "huajiang.tv" in sp for sp in sys_prompts))
+            self.assertIn("mode:work", sys_prompts)
+            # Scheme-2 directory must stay untouched
+            self.assertFalse((root / "train.jsonl").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
