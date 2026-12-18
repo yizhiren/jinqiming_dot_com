@@ -1,60 +1,63 @@
-# 微信聊天记录脱敏与数字分身记忆导入指南
+# 微信聊天记录脱敏与数字分身语感导入指南
 
-本框架将所有个人配置与私有记忆收敛在 **`instance/`** 目录中（已在 `.gitignore` 中严格忽略），**严禁将原始微信导出文件或 `instance/` 提交到公开 Git 仓库**。
+本框架将所有个人配置与私有记忆收敛在 **`instance/`** 目录中（已在 `.gitignore` 中严格忽略），**严禁将原始微信导出文件、`instance/wechat_staging/` 或 `instance/` 提交到公开 Git 仓库**。
 
-所有清洗、脱敏、切分与向量化操作都在本地电脑完成，最后仅把脱敏后的 `instance/` 同步到服务器即可。
+所有清洗、脱敏、审核与合并操作都在本地电脑完成，最终仅将人工审核通过后的 `instance/` 同步到服务器。
 
 ---
 
-## 整体流程
+## 整体流程（先审核、再安全合并）
 
 ```
-微信本地备份 -> 导出 CSV/JSON/TXT -> 本地脱敏脚本 scripts/wechat_ingest.py
-  -> 人工抽检 instance/memories.jsonl
-  -> (可选) --embed 生成向量索引 instance/embeddings.json
-  -> 同步到服务器 <deploy-dir>/instance/
-  -> docker compose restart 生效
+本地微信导出 (wechat.db / CSV / JSON / TXT)
+  -> scripts/wechat_ingest.py (--only-private --stage-dir ./instance/wechat_staging)
+  -> 本地生成审核清单 instance/wechat_staging/review_candidates.md + 语感报告 style_report.json
+  -> 人工审阅并删除不想公开的条目
+  -> scripts/wechat_ingest.py (--merge-staging ./instance/wechat_staging --output-dir ./instance)
+  -> 保留手写核心记忆并安全追加 wx-style-* 样本
+  -> 同步 instance/ 到服务器 -> docker compose restart（服务端自动按 text-embedding-v4 增量补算向量）
 ```
 
-## 第一步：本地导出微信记录
+## 第一步：本地脱敏提取到待审区（不修改线上文件）
 
-使用开源离线工具（如 `chatlog`、`Weport`、`Moect`、`wechat-exporter` 等）导出精选会话为 **CSV / JSON / TXT**，建议优先选择聊技术、创作、日常观点的会话，排除财务、工作机密与家庭隐私会话。
-
-## 第二步：运行本地脱敏与提取脚本
+支持直读解密后的标准 SQLite 汇总库（`wechat.db`，含 `contacts`/`chats`/`messages` 表）以及 CSV/JSON/TXT：
 
 ```bash
 python3 scripts/wechat_ingest.py \
-  --input ~/Downloads/wechat_chat.csv \
-  --self-name "你的微信昵称" \
-  --output-dir ./instance \
-  --redact-words "敏感词A,不想公开的人名"
+  --input /path/to/export/wechat.db \
+  --only-private \
+  --stage-dir ./instance/wechat_staging \
+  --max-records 150 \
+  --max-per-chat 8 \
+  --export-sft
 ```
 
-脚本会自动完成：
-1. **PII 敏感信息自动打码**：手机号、身份证号、银行卡号、邮箱、API Key、验证码、密码字段、带 token 的链接。
-2. **低价值噪声过滤**：过滤表情、图片占位符、撤回提示、“嗯/好的/收到”等低信息量消息。
-3. **连续气泡合并**：将 90 秒内连发的多条消息合并为自然的一轮回复。
-4. **双路记忆提取**：输出 `type: "style"`（问答对语感样本）与 `type: "fact"`（长段观点/经历），以及语感统计报告 `instance/style_report.json`。
+脚本会自动执行五层保护与质量筛选：
+1. **仅看 1 对 1 私聊（`--only-private`）**：按 `chat` 独立分组排序，排除所有群聊，防止跨会话串台。
+2. **PII 与敏感隐私过滤**：过滤手机号、身份证号、银行卡、密码/验证码、财务/工资/地址/医疗/家庭私事与机密词。
+3. **联系人真名自动屏蔽**：从 `contacts` 表建立 2-gram 索引，自动剔除提及他人真实备注名或昵称的问答对。
+4. **连续气泡合并与质量打分**：合并 90 秒内连发消息，剔除寒暄/临时事务类碎片，按提问质量、观点表达与跨会话多样性（`--max-per-chat`）精选高信噪比样板。
+5. **同时产出三份本地待审文件**：
+   - `instance/wechat_staging/review_candidates.md`：人工审核清单
+   - `instance/wechat_staging/style_report.json`：全量本人回复的纯统计语言指纹（可直接参考优化 `instance/persona.json`）
+   - `instance/wechat_staging/sft_candidates.jsonl`（加上 `--export-sft`）：标准 OpenAI ChatML 格式，供后续需要云端 LoRA/SFT 微调时直接复用
 
-## 第三步：（可选）生成语义向量索引
+## 第二步：人工审核与安全合并
 
-配置支持 OpenAI 兼容 Embeddings 的 API Key 后，加上 `--embed` 即可生成 `instance/embeddings.json`，开启「向量语义 + 中文 BM25」混合检索：
+1. 在编辑器打开 `instance/wechat_staging/review_candidates.md`，**删除任何你不希望在公网出现的条目**后保存。
+2. 执行安全合并命令（保留 `instance/memories.jsonl` 里所有手写非 `wx-*` 核心事实，仅替换为审核通过的微信语感样本）：
 
 ```bash
-LLM_API_KEY="你的API_KEY" python3 scripts/wechat_ingest.py \
-  --input ~/Downloads/wechat_chat.csv \
-  --self-name "你的微信昵称" \
-  --output-dir ./instance \
-  --embed
+python3 scripts/wechat_ingest.py \
+  --merge-staging ./instance/wechat_staging \
+  --output-dir ./instance
 ```
 
-## 第四步：人工抽检 & 同步到服务器
+## 第三步：同步到服务器并自动补算向量
 
-1. 抽检 `instance/memories.jsonl`，确认没有任何不希望公开的隐私内容。
-2. 将 `instance/` 上传到服务器并重启容器（绕过 Git 仓库）：
+将 `instance/` 上传到服务器并重启容器（绕过 Git 仓库）；容器启动后会自动按 `EMBEDDING_MODEL` 为新增记忆增量计算向量并复用已有缓存：
 
 ```bash
-COPYFILE_DISABLE=1 tar -czf - -C ./instance . | ssh <your-server> 'mkdir -p <deploy-dir>/instance && tar -xzf - -C <deploy-dir>/instance && cd <deploy-dir> && docker compose restart'
+COPYFILE_DISABLE=1 tar -czf - instance/profile.json instance/persona.json instance/memories.jsonl | \
+  ssh <your-server> 'tar -xzf - -C <deploy-dir> && cd <deploy-dir> && docker compose restart'
 ```
-
-重启后，健康检查 `/healthz` 中的 `knowledgeSource` 会自动变为 `instance`。

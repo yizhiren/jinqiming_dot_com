@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
 """
-Local WeChat Chat History -> Sanitized Knowledge Base Pipeline
+Local WeChat Chat History -> Sanitized Knowledge Base & SFT Staging Pipeline
 
 Runs strictly locally on your computer. Never commit raw WeChat exports or instance/ to Git!
 Supports:
+  - SQLite 3 exports (wechat.db with contacts/chats/messages tables; supports --only-private)
   - CSV exports (MemoTrace / WeChatMsg / PyWxDump / chatlog)
-  - JSON exports (list of {sender, is_sender, content, time})
-  - TXT exports ("2026-01-01 12:00:00 YourName: message")
+  - JSON / TXT exports
 
-Example:
-  python3 scripts/wechat_ingest.py \
-    --input ~/Downloads/wechat_export.csv \
-    --self-name "YourName" \
-    --output-dir ./instance \
-    --redact-words "sensitive_word_1,internal_code_name"
+Recommended privacy-first workflow (review before publishing):
+  1) Stage & inspect:
+     python3 scripts/wechat_ingest.py \
+       --input /path/to/export/wechat.db \
+       --only-private \
+       --stage-dir ./instance/wechat_staging \
+       --max-records 150 \
+       --export-sft
 
-Optional semantic embeddings (uses OpenAI-compatible embeddings API):
-  LLM_API_KEY=sk-... python3 scripts/wechat_ingest.py --input ... --self-name "YourName" --embed
+  2) Open ./instance/wechat_staging/review_candidates.md and delete any entries you do not want public.
+
+  3) Safely merge remaining entries into ./instance/memories.jsonl (preserves hand-written records):
+     python3 scripts/wechat_ingest.py \
+       --merge-staging ./instance/wechat_staging \
+       --output-dir ./instance
 """
 
 from __future__ import annotations
@@ -27,40 +33,58 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import sys
 import urllib.request
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 # Common PII & secret patterns to scrub before saving to knowledge base
 PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # API keys / Bearer tokens
     (re.compile(r"\b(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b"), "[KEY]"),
-    # Chinese 18-digit Resident ID
     (re.compile(r"\b[1-9]\d{5}(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\d{3}[\dXx]\b"), "[ID_CARD]"),
-    # Bank card numbers (16-19 digits)
     (re.compile(r"\b\d{16,19}\b"), "[CARD]"),
-    # Chinese mobile phone numbers
     (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "[PHONE]"),
-    # Email addresses
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[EMAIL]"),
-    # Verification codes
     (re.compile(r"(验证码|校验码|动态码|口令)[^\d]{0,6}\d{4,8}"), r"\1[CODE]"),
-    # Passwords mentioned in chat
     (re.compile(r"(密码|passwd|password)\s*[:：是为]?\s*\S{4,32}", re.IGNORECASE), r"\1:[REDACTED]"),
-    # URLs with query tokens
     (re.compile(r"https?://\S*(token|secret|key|auth|signature)=\S+", re.IGNORECASE), "[PRIVATE_URL]"),
 ]
+
+# Private-life, financial, medical, address, and confidential work topics excluded from public twin
+SENSITIVE_PRIVATE_RE = re.compile(
+    r"(转账|红包|打款|付款|收款|支付宝|微信支付|银行卡|工资|薪资|年终奖|房贷|车贷|借钱|欠款|报销|发票|账单|余额|"
+    r"身份证|户口|社保|公积金|密码|验证码|银行账号|开户行|税号|"
+    r"门牌|几楼|单元|收货地址|车牌|航班号|酒店房间|体检报告|病历|确诊|挂号|医保|吃药|手术|"
+    r"离婚|分手|彩礼|嫁妆|吵架|我妈|我爸|老婆|老公|媳妇|儿子|女儿|婆婆|丈母娘|亲戚|"
+    r"机密|保密协议|堡垒机|内网密码|离职补偿|裁员|绩效打分|背调|工资条|"
+    r"\[KEY\]|\[ID_CARD\]|\[CARD\]|\[PHONE\]|\[EMAIL\]|\[PRIVATE_URL\]|\[REDACTED\])",
+    re.IGNORECASE,
+)
+
+# Context-dependent logistics / ephemeral chat fragments with low standalone value
+DEICTIC_FILLER_RE = re.compile(
+    r"(发我一下|发你了|发过去了|看下文件|看下群|上面那个|刚才那个|截图|快递|外卖|下班了吗|吃饭了吗|到了吗|"
+    r"在吗|在不在|睡了吗|起没起|过来一下|打个电话|语音一下|视频一下|https?://|www\.)",
+    re.IGNORECASE,
+)
 
 NOISE_EXACT = {
     "嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "好滴", "好哒", "收到", "ok", "OK",
     "行", "可以", "没问题", "谢谢", "哈哈", "哈哈哈", "哈哈哈哈", "666", "1",
-    "[图片]", "[动画表情]", "[语音]", "[视频]", "[文件]", "[链接]", "[位置]", "[名片]",
+    "[图片]", "[动画表情]", "[表情]", "[语音]", "[视频]", "[文件]", "[链接]", "[位置]", "[名片]",
 }
 
-XML_OR_SYSTEM_RE = re.compile(r"^\s*(<\?xml|<msg>|<sysmsg>|\[转账\]|\[红包\]|你撤回了一条消息|.+撤回了一条消息)")
+XML_OR_SYSTEM_RE = re.compile(r"^\s*(<\?xml|<msg>|<sysmsg>|\[转账\]|\[红包\]|\[引用\]|\[应用消息\]|你撤回了一条消息|.+撤回了一条消息)")
+
+GENERIC_NAME_ALLOWLIST = {
+    "微信团队", "文件传输助手", "腾讯新闻", "朋友", "老师", "同事", "同学", "老板", "客户", "群主", "助手", "官方", "客服",
+}
+
+QUESTION_CUE_RE = re.compile(r"[？?]|(怎么|为啥|为什么|如何|什么|觉得|推荐|看法|区别|对比|合适|好用|靠谱|吗$|呢$)")
+OPINION_CUE_RE = re.compile(r"(其实|说白了|本质|核心|关键|主要|建议|一般|不如|看场景|看情况|取决于|没必要|最怕|重点|逻辑|架构|方案|思路)")
 
 
 def parse_timestamp(raw: Any) -> float | None:
@@ -82,8 +106,7 @@ def parse_timestamp(raw: Any) -> float | None:
 
 
 def sanitize_text(text: str, extra_words: list[str]) -> str:
-    cleaned = text.strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", text.strip())
     for pattern, repl in PII_PATTERNS:
         cleaned = pattern.sub(repl, cleaned)
     for word in extra_words:
@@ -93,81 +116,122 @@ def sanitize_text(text: str, extra_words: list[str]) -> str:
 
 
 def is_noise(text: str) -> bool:
-    if not text or len(text) < 2:
-        return True
-    if text in NOISE_EXACT:
+    if not text or len(text) < 2 or text in NOISE_EXACT:
         return True
     if XML_OR_SYSTEM_RE.match(text):
         return True
-    if re.fullmatch(r"(\[[^\]]{1,10}\]|\s)+", text):
-        return True
+    return bool(re.fullmatch(r"(\[[^\]]{1,12}\]|\s)+", text))
+
+
+def is_private_safe(text: str, name_index: dict[str, list[str]]) -> bool:
+    if SENSITIVE_PRIVATE_RE.search(text):
+        return False
+    if DEICTIC_FILLER_RE.search(text):
+        return False
+    return not contains_blocked_name(text, name_index)
+
+
+def build_name_index(names: set[str]) -> dict[str, list[str]]:
+    index: dict[str, list[str]] = {}
+    for raw in names:
+        name = raw.strip()
+        if 2 <= len(name) <= 6 and name not in GENERIC_NAME_ALLOWLIST and re.fullmatch(r"[\u4e00-\u9fff]{2,5}", name):
+            index.setdefault(name[:2], []).append(name)
+    return index
+
+
+def contains_blocked_name(text: str, name_index: dict[str, list[str]]) -> bool:
+    if not name_index or len(text) < 2:
+        return False
+    for i in range(len(text) - 1):
+        bucket = name_index.get(text[i : i + 2])
+        if bucket and any(text.startswith(name, i) for name in bucket):
+            return True
     return False
+
+
+def load_sqlite_chats(db_path: Path, only_private: bool = True) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        contact_names = _read_contact_names(conn)
+        kind_clause = "AND c.kind = 'person' AND m.chat NOT LIKE '%@chatroom'" if only_private else ""
+        query = (
+            "SELECT m.chat, m.ts, m.direction, m.text "
+            "FROM messages m JOIN chats c ON m.chat = c.username "
+            f"WHERE m.type = '文本' AND m.text IS NOT NULL AND m.text != '' {kind_clause} "
+            "ORDER BY m.chat, m.ts, m.id"
+        )
+        by_chat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for chat_id, ts, direction, text in conn.execute(query):
+            by_chat[chat_id].append({"is_self": direction == "out", "content": str(text), "ts": float(ts)})
+        return dict(by_chat), contact_names
+    finally:
+        conn.close()
+
+
+def _read_contact_names(conn: sqlite3.Connection) -> set[str]:
+    names: set[str] = set()
+    try:
+        rows = conn.execute("SELECT display, remark, nick FROM contacts WHERE kind = 'person'").fetchall()
+    except sqlite3.Error:
+        return names
+    for display, remark, nick in rows:
+        for val in (display, remark, nick):
+            if isinstance(val, str) and val.strip():
+                names.add(val.strip())
+    return names
 
 
 def load_messages(input_path: Path, self_names: set[str]) -> list[dict[str, Any]]:
     ext = input_path.suffix.lower()
-    rows: list[dict[str, Any]] = []
-
     if ext == ".csv":
-        with input_path.open("r", encoding="utf-8-sig", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                content = (
-                    row.get("StrContent")
-                    or row.get("content")
-                    or row.get("message")
-                    or row.get("msg")
-                    or row.get("text")
-                    or ""
-                )
-                sender = (
-                    row.get("NickName")
-                    or row.get("Sender")
-                    or row.get("sender")
-                    or row.get("Talker")
-                    or ""
-                ).strip()
-                is_sender_raw = row.get("IsSender") or row.get("is_sender") or row.get("isSelf")
-                if is_sender_raw is not None and str(is_sender_raw).strip() != "":
-                    is_self = str(is_sender_raw).strip().lower() in ("1", "true", "yes", "self")
-                else:
-                    is_self = sender in self_names
-                ts = parse_timestamp(
-                    row.get("CreateTime") or row.get("StrTime") or row.get("time") or row.get("timestamp")
-                )
-                rows.append({"is_self": is_self, "content": content, "ts": ts})
+        return _load_csv_messages(input_path, self_names)
+    if ext == ".json":
+        return _load_json_messages(input_path, self_names)
+    if ext in (".txt", ".log"):
+        return _load_txt_messages(input_path, self_names)
+    raise ValueError(f"Unsupported file format: {ext} (use .db, .csv, .json, or .txt)")
 
-    elif ext == ".json":
-        data = json.loads(input_path.read_text(encoding="utf-8"))
-        items = data.get("messages", data) if isinstance(data, dict) else data
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            content = str(item.get("content") or item.get("StrContent") or item.get("text") or "")
-            sender = str(item.get("sender") or item.get("NickName") or item.get("name") or "").strip()
-            if "is_sender" in item or "IsSender" in item or "is_self" in item:
-                flag = item.get("is_sender", item.get("IsSender", item.get("is_self")))
-                is_self = str(flag).lower() in ("1", "true", "yes")
-            else:
-                is_self = sender in self_names
-            ts = parse_timestamp(item.get("timestamp") or item.get("CreateTime") or item.get("time"))
+
+def _load_csv_messages(input_path: Path, self_names: set[str]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with input_path.open("r", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            content = row.get("StrContent") or row.get("content") or row.get("message") or row.get("msg") or row.get("text") or ""
+            sender = (row.get("NickName") or row.get("Sender") or row.get("sender") or row.get("Talker") or "").strip()
+            flag = row.get("IsSender") or row.get("is_sender") or row.get("isSelf")
+            is_self = str(flag).strip().lower() in ("1", "true", "yes", "self") if flag not in (None, "") else sender in self_names
+            ts = parse_timestamp(row.get("CreateTime") or row.get("StrTime") or row.get("time") or row.get("timestamp"))
             rows.append({"is_self": is_self, "content": content, "ts": ts})
+    return rows
 
-    elif ext in (".txt", ".log"):
-        line_re = re.compile(
-            r"^(?:(\d{4}[-/]\d{2}[-/]\d{2}\s+\d{2}:\d{2}(?::\d{2})?)\s+)?([^:：]{1,32})[:：]\s*(.+)$"
-        )
-        for line in input_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = line_re.match(line.strip())
-            if not m:
-                continue
-            ts = parse_timestamp(m.group(1))
-            sender = m.group(2).strip()
-            content = m.group(3).strip()
-            rows.append({"is_self": sender in self_names, "content": content, "ts": ts})
-    else:
-        raise ValueError(f"Unsupported file format: {ext} (use .csv, .json, or .txt)")
 
+def _load_json_messages(input_path: Path, self_names: set[str]) -> list[dict[str, Any]]:
+    data = json.loads(input_path.read_text(encoding="utf-8"))
+    items = data.get("messages", data) if isinstance(data, dict) else data
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or item.get("StrContent") or item.get("text") or "")
+        sender = str(item.get("sender") or item.get("NickName") or item.get("name") or "").strip()
+        if any(k in item for k in ("is_sender", "IsSender", "is_self")):
+            flag = item.get("is_sender", item.get("IsSender", item.get("is_self")))
+            is_self = str(flag).lower() in ("1", "true", "yes")
+        else:
+            is_self = sender in self_names
+        ts = parse_timestamp(item.get("timestamp") or item.get("CreateTime") or item.get("time"))
+        rows.append({"is_self": is_self, "content": content, "ts": ts})
+    return rows
+
+
+def _load_txt_messages(input_path: Path, self_names: set[str]) -> list[dict[str, Any]]:
+    line_re = re.compile(r"^(?:(\d{4}[-/]\d{2}[-/]\d{2}\s+\d{2}:\d{2}(?::\d{2})?)\s+)?([^:：]{1,32})[:：]\s*(.+)$")
+    rows: list[dict[str, Any]] = []
+    for line in input_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        m = line_re.match(line.strip())
+        if m:
+            rows.append({"is_self": m.group(2).strip() in self_names, "content": m.group(3).strip(), "ts": parse_timestamp(m.group(1))})
     return rows
 
 
@@ -177,12 +241,8 @@ def merge_consecutive(messages: list[dict[str, Any]], gap_seconds: int = 90) -> 
         if (
             merged
             and merged[-1]["is_self"] == msg["is_self"]
-            and (
-                merged[-1]["ts"] is None
-                or msg["ts"] is None
-                or abs(msg["ts"] - merged[-1]["ts"]) <= gap_seconds
-            )
-            and len(merged[-1]["content"]) + len(msg["content"]) < 360
+            and (merged[-1]["ts"] is None or msg["ts"] is None or abs(msg["ts"] - merged[-1]["ts"]) <= gap_seconds)
+            and len(merged[-1]["content"]) + len(msg["content"]) < 320
         ):
             merged[-1]["content"] = f"{merged[-1]['content']} {msg['content']}"
             merged[-1]["ts"] = msg["ts"] or merged[-1]["ts"]
@@ -193,10 +253,10 @@ def merge_consecutive(messages: list[dict[str, Any]], gap_seconds: int = 90) -> 
 
 def infer_topic(text: str) -> tuple[str, list[str]]:
     rules = [
-        ("创意与内容", ["aigc", "视频", "分镜", "提示词", "设计", "创作", "摄影", "音乐", "电影"]),
-        ("架构与工程", ["架构", "系统", "接口", "服务", "代码", "docker", "数据库", "状态机", "重构", "部署", "性能", "bug"]),
-        ("AI与Agent", ["agent", "大模型", "llm", "deepseek", "qwen", "gpt", "claude", "rag", "prompt", "微调"]),
-        ("兴趣与娱乐", ["动漫", "游戏", "漫画", "剧", "剧情", "世界观", "旅行", "运动", "读书"]),
+        ("创意与AIGC", ["aigc", "视频", "分镜", "提示词", "设计", "创作", "摄影", "音乐", "电影", "画面", "剪辑"]),
+        ("架构与工程", ["架构", "系统", "接口", "服务", "代码", "docker", "数据库", "状态机", "重构", "部署", "性能", "bug", "并发", "内存"]),
+        ("AI与Agent", ["agent", "大模型", "llm", "deepseek", "qwen", "gpt", "claude", "rag", "prompt", "微调", "模型", "向量"]),
+        ("兴趣与娱乐", ["动漫", "游戏", "漫画", "剧情", "世界观", "旅行", "运动", "读书", "看书"]),
         ("博客与开源", ["博客", "文章", "写作", "记录", "分享", "github", "开源"]),
     ]
     lower = text.lower()
@@ -204,195 +264,281 @@ def infer_topic(text: str) -> tuple[str, list[str]]:
         hits = [kw for kw in kws if kw in lower]
         if hits:
             return topic, hits[:5]
-    return "日常聊天", ["日常"]
+    return "日常思考", ["对话"]
 
 
-def build_records(turns: list[dict[str, Any]], max_records: int) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    seen_hashes: set[str] = set()
+def score_qa_pair(prompt: str, reply: str, topic: str) -> float:
+    score = 0.0
+    if QUESTION_CUE_RE.search(prompt):
+        score += 3.0
+    if OPINION_CUE_RE.search(reply):
+        score += 2.5
+    if topic != "日常思考":
+        score += 2.0
+    if 24 <= len(reply) <= 180:
+        score += 2.0
+    elif 14 <= len(reply) <= 240:
+        score += 1.0
+    if 8 <= len(prompt) <= 120:
+        score += 1.0
+    return score
+
+
+def compute_style_report(
+    self_utterances: list[str],
+    exported_count: int,
+    chat_count: int,
+    filtered_sensitive: int,
+) -> dict[str, Any]:
+    total = max(len(self_utterances), 1)
+    avg_len = round(sum(len(u) for u in self_utterances) / total, 1)
+    short_ratio = round(sum(1 for u in self_utterances if len(u) <= 20) / total, 3)
+    phrase_counter: Counter[str] = Counter()
+    for u in self_utterances:
+        for seg in re.findall(r"[\u4e00-\u9fff]{2,4}", u):
+            if len(seg) >= 2:
+                phrase_counter[seg] += 1
+
+    return {
+        "scannedPrivateChats": chat_count,
+        "totalSelfTurns": len(self_utterances),
+        "filteredSensitivePairs": filtered_sensitive,
+        "exportedCandidates": exported_count,
+        "avgReplyChars": avg_len,
+        "shortReplyRatio": short_ratio,
+        "exclamationRate": round(sum(1 for u in self_utterances if "!" in u or "！" in u) / total, 3),
+        "questionRate": round(sum(1 for u in self_utterances if "?" in u or "？" in u) / total, 3),
+        "ellipsisRate": round(sum(1 for u in self_utterances if "..." in u or "……" in u) / total, 3),
+        "topFrequentPhrases": [p for p, _ in phrase_counter.most_common(30)],
+    }
+
+
+def extract_private_qa_records(
+    chats_msgs: dict[str, list[dict[str, Any]]],
+    extra_redact_words: list[str],
+    blocked_names: set[str],
+    max_records: int = 150,
+    max_per_chat: int = 8,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    name_index = build_name_index(blocked_names)
     self_utterances: list[str] = []
+    scored_candidates: list[tuple[float, str, dict[str, Any]]] = []
+    seen_hashes: set[str] = set()
+    filtered_sensitive = 0
 
+    for chat_id, raw_msgs in chats_msgs.items():
+        cleaned = _clean_chat_messages(raw_msgs, extra_redact_words)
+        turns = merge_consecutive(cleaned)
+        filtered_sensitive += _collect_chat_candidates(
+            chat_id, turns, name_index, seen_hashes, self_utterances, scored_candidates
+        )
+
+    selected = _select_diverse_top(scored_candidates, max_records, max_per_chat)
+    report = compute_style_report(self_utterances, len(selected), len(chats_msgs), filtered_sensitive)
+    return selected, report
+
+
+def _clean_chat_messages(raw_msgs: list[dict[str, Any]], extra_words: list[str]) -> list[dict[str, Any]]:
+    cleaned: list[dict[str, Any]] = []
+    for m in raw_msgs:
+        text = sanitize_text(m["content"], extra_words)
+        if not is_noise(text):
+            cleaned.append({"is_self": m["is_self"], "content": text, "ts": m["ts"]})
+    return cleaned
+
+
+def _collect_chat_candidates(
+    chat_id: str,
+    turns: list[dict[str, Any]],
+    name_index: dict[str, list[str]],
+    seen_hashes: set[str],
+    self_utterances: list[str],
+    scored_candidates: list[tuple[float, str, dict[str, Any]]],
+) -> int:
+    filtered = 0
     for i, turn in enumerate(turns):
         if not turn["is_self"]:
             continue
         reply = turn["content"]
         self_utterances.append(reply)
-
-        if len(reply) < 8:
+        if not (12 <= len(reply) <= 260) or i == 0:
             continue
+        prev = turns[i - 1]
+        if prev["is_self"] or not (6 <= len(prev["content"]) <= 180):
+            continue
+        if prev["ts"] is not None and turn["ts"] is not None and not (0 <= turn["ts"] - prev["ts"] <= 300):
+            continue
+        prompt = prev["content"]
+        if not (is_private_safe(prompt, name_index) and is_private_safe(reply, name_index)):
+            filtered += 1
+            continue
+        key = hashlib.sha1(f"{prompt}=>{reply}".encode("utf-8")).hexdigest()[:12]
+        if key in seen_hashes:
+            continue
+        seen_hashes.add(key)
+        topic, tags = infer_topic(f"{prompt} {reply}")
+        score = score_qa_pair(prompt, reply, topic)
+        rec = {
+            "id": f"wx-style-{key}",
+            "type": "style",
+            "topic": topic,
+            "tags": tags,
+            "userPrompt": prompt,
+            "assistantReply": reply,
+        }
+        scored_candidates.append((score, chat_id, rec))
+    return filtered
 
-        prev = turns[i - 1] if i > 0 else None
-        has_valid_pair = (
-            prev is not None
-            and not prev["is_self"]
-            and len(prev["content"]) >= 4
-            and (
-                prev["ts"] is None
-                or turn["ts"] is None
-                or 0 <= (turn["ts"] - prev["ts"]) <= 600
-            )
-        )
 
-        if has_valid_pair:
-            key = hashlib.sha1(f"{prev['content']}=>{reply}".encode("utf-8")).hexdigest()[:12]
-            if key in seen_hashes:
-                continue
-            seen_hashes.add(key)
-            topic, tags = infer_topic(prev["content"] + " " + reply)
-            records.append(
-                {
-                    "id": f"wx-style-{key}",
-                    "type": "style",
-                    "topic": topic,
-                    "tags": tags,
-                    "userPrompt": prev["content"][:220],
-                    "assistantReply": reply[:320],
-                }
-            )
-        elif len(reply) >= 36:
-            key = hashlib.sha1(reply.encode("utf-8")).hexdigest()[:12]
-            if key in seen_hashes:
-                continue
-            seen_hashes.add(key)
-            topic, tags = infer_topic(reply)
-            records.append(
-                {
-                    "id": f"wx-fact-{key}",
-                    "type": "fact",
-                    "topic": topic,
-                    "tags": tags,
-                    "content": reply[:420],
-                }
-            )
-
-        if len(records) >= max_records:
+def _select_diverse_top(
+    scored_candidates: list[tuple[float, str, dict[str, Any]]],
+    max_records: int,
+    max_per_chat: int,
+) -> list[dict[str, Any]]:
+    scored_candidates.sort(key=lambda item: (-item[0], -len(item[2]["assistantReply"])))
+    per_chat_count: Counter[str] = Counter()
+    selected: list[dict[str, Any]] = []
+    for _score, chat_id, rec in scored_candidates:
+        if per_chat_count[chat_id] >= max_per_chat:
+            continue
+        per_chat_count[chat_id] += 1
+        selected.append(rec)
+        if len(selected) >= max_records:
             break
-
-    # Compute simple linguistic fingerprint report
-    avg_len = round(sum(len(u) for u in self_utterances) / max(len(self_utterances), 1), 1)
-    bigram_counter: Counter[str] = Counter()
-    for u in self_utterances:
-        for seg in re.findall(r"[\u4e00-\u9fff]{2,4}", u):
-            bigram_counter[seg] += 1
-
-    report = {
-        "totalSelfTurns": len(self_utterances),
-        "exportedRecords": len(records),
-        "avgReplyChars": avg_len,
-        "exclamationRate": round(
-            sum(1 for u in self_utterances if "!" in u or "！" in u) / max(len(self_utterances), 1),
-            3,
-        ),
-        "questionRate": round(
-            sum(1 for u in self_utterances if "?" in u or "？" in u) / max(len(self_utterances), 1),
-            3,
-        ),
-        "topFrequentPhrases": [p for p, _ in bigram_counter.most_common(25)],
-    }
-    return records, report
+    return selected
 
 
-def generate_embeddings(
+def write_staging_bundle(
+    stage_dir: Path,
     records: list[dict[str, Any]],
-    api_key: str,
-    base_url: str,
-    model: str,
-) -> dict[str, list[float]]:
-    embeddings: dict[str, list[float]] = {}
-    batch_size = 16
-    url = f"{base_url.rstrip('/')}/embeddings"
+    report: dict[str, Any],
+    export_sft: bool = False,
+) -> None:
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    with (stage_dir / "candidates.jsonl").open("w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    for start in range(0, len(records), batch_size):
-        batch = records[start : start + batch_size]
-        texts = [
-            r.get("content") or f"{r.get('userPrompt', '')} {r.get('assistantReply', '')}"
-            for r in batch
-        ]
-        payload = json.dumps({"model": model, "input": texts}).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-            },
-            method="POST",
+    (stage_dir / "style_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    md_lines = [
+        "# 微信 1 对 1 私聊语感样板审核清单",
+        "",
+        "> **使用方式**：在编辑器中快速浏览，**删除任何不想公开的条目块**（保留条目对应的 `wx-style-...` ID 行即表示保留），保存后执行合并命令安全写入 `instance/memories.jsonl`。",
+        f"> 候选总数：**{len(records)}** 条（已排除群聊、隐私敏感词与联系人真名）",
+        "",
+    ]
+    for idx, rec in enumerate(records, start=1):
+        md_lines.extend(
+            [
+                f"## {idx}. `{rec['id']}` · {rec['topic']}",
+                f"- **Q**：{rec['userPrompt']}",
+                f"- **A**：{rec['assistantReply']}",
+                "",
+            ]
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        for rec, item in zip(batch, body.get("data", [])):
-            vec = item.get("embedding")
-            if vec:
-                embeddings[rec["id"]] = vec
-        print(f"  embedded {min(start + batch_size, len(records))}/{len(records)} records...")
-    return embeddings
+    (stage_dir / "review_candidates.md").write_text("\n".join(md_lines), encoding="utf-8")
+
+    if export_sft:
+        sft_path = stage_dir / "sft_candidates.jsonl"
+        with sft_path.open("w", encoding="utf-8") as f:
+            for rec in records:
+                sample = {
+                    "messages": [
+                        {"role": "user", "content": rec["userPrompt"]},
+                        {"role": "assistant", "content": rec["assistantReply"]},
+                    ]
+                }
+                f.write(json.dumps(sample, ensure_ascii=False) + "\n")
+
+
+def merge_reviewed_candidates(
+    candidates_jsonl: Path,
+    review_md: Path,
+    target_memories_jsonl: Path,
+) -> dict[str, int]:
+    approved_ids = set(re.findall(r"\bwx-(?:style|fact)-[0-9a-f]{6,16}\b", review_md.read_text(encoding="utf-8")))
+    approved_records: list[dict[str, Any]] = []
+    for line in candidates_jsonl.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if rec.get("id") in approved_ids:
+            approved_records.append(rec)
+
+    existing_non_wx: list[dict[str, Any]] = []
+    if target_memories_jsonl.exists():
+        for line in target_memories_jsonl.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            rec = json.loads(line)
+            if not str(rec.get("id", "")).startswith("wx-"):
+                existing_non_wx.append(rec)
+
+    target_memories_jsonl.parent.mkdir(parents=True, exist_ok=True)
+    with target_memories_jsonl.open("w", encoding="utf-8") as f:
+        for rec in existing_non_wx + approved_records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    return {"keptExisting": len(existing_non_wx), "mergedWechat": len(approved_records)}
+
+
+def _run_merge_mode(stage_dir: Path, output_dir: Path) -> int:
+    summary = merge_reviewed_candidates(
+        stage_dir / "candidates.jsonl",
+        stage_dir / "review_candidates.md",
+        output_dir / "memories.jsonl",
+    )
+    print(
+        f"Merged safely into {output_dir / 'memories.jsonl'}: "
+        f"kept {summary['keptExisting']} hand-written records + {summary['mergedWechat']} approved WeChat records."
+    )
+    return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sanitize WeChat exports into instance/ RAG knowledge base.")
-    parser.add_argument("--input", required=True, help="Path to exported WeChat CSV / JSON / TXT file")
-    parser.add_argument("--self-name", required=True, help="Comma-separated self display names in export")
-    parser.add_argument("--output-dir", default="./instance", help="Output directory (gitignored)")
+    parser = argparse.ArgumentParser(description="Sanitize WeChat exports into staged RAG/SFT candidates.")
+    parser.add_argument("--input", help="Path to exported WeChat .db / .csv / .json / .txt file")
+    parser.add_argument("--self-name", default="我", help="Comma-separated self display names (for CSV/JSON/TXT)")
+    parser.add_argument("--only-private", action="store_true", help="SQLite only: exclude group chats")
+    parser.add_argument("--stage-dir", default="./instance/wechat_staging", help="Staging directory for review")
+    parser.add_argument("--merge-staging", help="Merge reviewed staging dir into --output-dir/memories.jsonl")
+    parser.add_argument("--output-dir", default="./instance", help="Target instance directory (gitignored)")
     parser.add_argument("--redact-words", default="", help="Comma-separated custom sensitive words to mask")
-    parser.add_argument("--max-records", type=int, default=1500, help="Max records to keep")
-    parser.add_argument("--embed", action="store_true", help="Also generate DashScope vector embeddings")
+    parser.add_argument("--max-records", type=int, default=150, help="Max candidate Q&A records to stage")
+    parser.add_argument("--max-per-chat", type=int, default=8, help="Max candidate Q&A records per contact")
+    parser.add_argument("--export-sft", action="store_true", help="Also export OpenAI SFT JSONL into staging dir")
     args = parser.parse_args()
+
+    if args.merge_staging:
+        return _run_merge_mode(Path(args.merge_staging).expanduser().resolve(), Path(args.output_dir).expanduser().resolve())
+    if not args.input:
+        print("Error: provide --input or --merge-staging.", file=sys.stderr)
+        return 1
 
     input_path = Path(args.input).expanduser().resolve()
     if not input_path.exists():
         print(f"Error: input file not found: {input_path}", file=sys.stderr)
         return 1
 
-    self_names = {s.strip() for s in args.self_name.split(",") if s.strip()}
     extra_words = [w.strip() for w in args.redact_words.split(",") if w.strip()]
-
-    print(f"[1/4] Reading {input_path} ...")
-    raw_msgs = load_messages(input_path, self_names)
-    print(f"      Loaded {len(raw_msgs)} raw messages.")
-
-    print("[2/4] Scrubbing PII & filtering noise ...")
-    cleaned: list[dict[str, Any]] = []
-    for m in raw_msgs:
-        text = sanitize_text(m["content"], extra_words)
-        if not is_noise(text):
-            cleaned.append({"is_self": m["is_self"], "content": text, "ts": m["ts"]})
-    turns = merge_consecutive(cleaned)
-    print(f"      Kept {len(turns)} clean conversational turns.")
-
-    print("[3/4] Extracting memory facts & style examples ...")
-    records, report = build_records(turns, args.max_records)
-
-    out_dir = Path(args.output_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    memories_path = out_dir / "memories.jsonl"
-    with memories_path.open("w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-    report_path = out_dir / "style_report.json"
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"      Wrote {len(records)} records -> {memories_path}")
-    print(f"      Wrote style fingerprint -> {report_path}")
-
-    if args.embed:
-        api_key = os.environ.get("EMBEDDING_API_KEY") or os.environ.get("LLM_API_KEY") or ""
-        if not api_key:
-            print("Error: --embed requires LLM_API_KEY or EMBEDDING_API_KEY env var.", file=sys.stderr)
-            return 1
-        base_url = os.environ.get(
-            "EMBEDDING_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"
-        )
-        model = os.environ.get("EMBEDDING_MODEL", "text-embedding-v4")
-        print(f"[4/4] Generating embeddings via {model} ...")
-        embeddings = generate_embeddings(records, api_key, base_url, model)
-        emb_path = out_dir / "embeddings.json"
-        emb_path.write_text(json.dumps(embeddings), encoding="utf-8")
-        print(f"      Wrote {len(embeddings)} vectors -> {emb_path}")
+    if input_path.suffix.lower() == ".db":
+        chats_msgs, contact_names = load_sqlite_chats(input_path, only_private=args.only_private)
     else:
-        print("[4/4] Skipped embeddings (pass --embed with LLM_API_KEY to enable vector RAG).")
+        self_names = {s.strip() for s in args.self_name.split(",") if s.strip()}
+        chats_msgs, contact_names = {"default": load_messages(input_path, self_names)}, set()
 
-    print("Done! Remember: NEVER commit instance/ to a public Git repository.")
+    records, report = extract_private_qa_records(
+        chats_msgs, extra_words, contact_names, max_records=args.max_records, max_per_chat=args.max_per_chat
+    )
+    stage_dir = Path(args.stage_dir).expanduser().resolve()
+    write_staging_bundle(stage_dir, records, report, export_sft=args.export_sft)
+    print(
+        f"Staged {len(records)} candidates from {report['scannedPrivateChats']} chats "
+        f"({report['totalSelfTurns']} self turns, {report['filteredSensitivePairs']} sensitive pairs filtered)."
+    )
+    print(f"Review file: {stage_dir / 'review_candidates.md'}")
+    print(f"Style report: {stage_dir / 'style_report.json'}")
     return 0
 
 
