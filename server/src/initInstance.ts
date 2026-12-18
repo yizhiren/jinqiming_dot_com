@@ -203,7 +203,7 @@ export function buildEnvContent(answers: InitAnswers): string {
     '',
     '# External websites / blogs auto-synced as fact memories (comma-separated)',
     `FACT_SITE_URLS=${answers.factSiteUrls.join(',')}`,
-    'FACT_SITE_MAX_RECORDS=60',
+    'FACT_SITE_MAX_RECORDS=400',
     'FACT_SITE_REFRESH_HOURS=12',
     '',
     '# Rate limiting & daily quotas (per IP + global)',

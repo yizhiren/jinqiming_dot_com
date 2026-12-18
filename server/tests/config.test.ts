@@ -205,7 +205,7 @@ describe('loadAppConfig', () => {
     });
     expect(cfg.factSites).toEqual({
       urls: [],
-      maxRecords: 60,
+      maxRecords: 400,
       refreshHours: 0,
     });
   });

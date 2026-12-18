@@ -80,7 +80,7 @@ function parseUrlList(value: string | undefined): string[] {
 function loadFactSitesConfig(env: NodeJS.ProcessEnv): AppConfig['factSites'] {
   return {
     urls: parseUrlList(env.FACT_SITE_URLS),
-    maxRecords: parsePositiveInt(env.FACT_SITE_MAX_RECORDS, 60),
+    maxRecords: parsePositiveInt(env.FACT_SITE_MAX_RECORDS, 400),
     refreshHours: parseNonNegativeInt(env.FACT_SITE_REFRESH_HOURS, 12),
   };
 }

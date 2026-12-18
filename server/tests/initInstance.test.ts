@@ -83,6 +83,7 @@ describe('instance scaffold builders', () => {
     expect(envText).toContain('LLM_API_KEY=test-key-123');
     expect(envText).toContain('EMBEDDING_MODEL=text-embedding-v4');
     expect(envText).toContain('FACT_SITE_URLS=https://blog.ada.dev,https://notes.ada.dev');
+    expect(envText).toContain('FACT_SITE_MAX_RECORDS=400');
   });
 });
 
