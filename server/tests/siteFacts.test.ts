@@ -7,6 +7,7 @@ import {
   fetchSiteFacts,
   readSiteFactsCache,
   recordsFromFeedXml,
+  recordsFromGithubRepos,
   recordsFromHtmlPage,
   recordsFromLlmsTxt,
   recordsFromSearchJson,
@@ -282,6 +283,73 @@ describe('fetchSiteFacts and syncAllSiteFacts', () => {
     expect(feedRecs[0].topic).toBe('博客文章：Direct Atom');
   });
 
+  it('auto-discovers GitHub user repos from profile or API URLs and separates originals from forks', async () => {
+    const requested: string[] = [];
+    const reposPayload = [
+      {
+        name: 'cool-engine',
+        full_name: 'demo-user/cool-engine',
+        html_url: 'https://github.com/demo-user/cool-engine',
+        description: 'High-performance zero-copy runtime engine.',
+        language: 'Rust',
+        stargazers_count: 42,
+        fork: false,
+        topics: ['rust', 'systems'],
+      },
+      {
+        name: 'minimal-tool',
+        full_name: 'demo-user/minimal-tool',
+        html_url: 'https://github.com/demo-user/minimal-tool',
+        description: null,
+        language: 'TypeScript',
+        stargazers_count: 0,
+        fork: false,
+        topics: [],
+      },
+      {
+        name: 'upstream-lib',
+        full_name: 'demo-user/upstream-lib',
+        html_url: 'https://github.com/demo-user/upstream-lib',
+        description: 'Forked library for study',
+        language: 'C++',
+        stargazers_count: 0,
+        fork: true,
+        topics: [],
+      },
+    ];
+    const mockFetch = async (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return new Response(JSON.stringify(reposPayload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const fromProfile = await fetchSiteFacts(
+      'https://github.com/demo-user',
+      20,
+      mockFetch as typeof fetch,
+      0
+    );
+    expect(requested).toEqual(['https://api.github.com/users/demo-user/repos?sort=updated&per_page=100']);
+    expect(fromProfile.some((r) => r.topic.includes('GitHub 原创仓库总览'))).toBe(true);
+    expect(fromProfile.some((r) => r.topic.includes('GitHub Fork 仓库列表'))).toBe(true);
+    expect(fromProfile.some((r) => r.topic === 'GitHub 仓库：cool-engine')).toBe(true);
+    expect(fromProfile.some((r) => r.topic === 'GitHub 仓库：minimal-tool')).toBe(true);
+    expect(fromProfile.some((r) => r.topic === 'GitHub 仓库：upstream-lib')).toBe(false);
+    expect(new Set(fromProfile.map((r) => r.id)).size).toBe(fromProfile.length);
+
+    const fromApi = await fetchSiteFacts(
+      'https://api.github.com/users/demo-user/repos',
+      20,
+      mockFetch as typeof fetch,
+      0
+    );
+    expect(fromApi.length).toBe(fromProfile.length);
+
+    expect(recordsFromGithubRepos('empty-user', [null, { name: '' }], 10)).toEqual([]);
+  });
+
   it('falls back to /llms.txt before /search.json when /facts.json is absent', async () => {
     const llms = '# Demo App\n这是一个基于代理工作流的开源自动化工具，支持本地部署与插件扩展。';
     const mockFetch = async (input: RequestInfo | URL) => {
@@ -402,6 +470,84 @@ describe('fetchSiteFacts and syncAllSiteFacts', () => {
       stop();
       expect(loaded).toEqual([1]);
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves cached facts for a transiently failing source when another source succeeds', async () => {
+    vi.useFakeTimers();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdt-multisrc-'));
+    try {
+      let round = 0;
+      const mockFetch = async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === 'https://blog.example/search.json') {
+          if (round === 0) {
+            return new Response(
+              JSON.stringify([
+                {
+                  title: 'Cached Blog Post',
+                  url: '/p1/',
+                  content: '<p>第一轮同步成功的博客文章正文内容，即使下一轮短暂超时也应该从缓存保留。</p>',
+                },
+              ]),
+              { status: 200 }
+            );
+          }
+          throw new Error('ETIMEDOUT');
+        }
+        if (url === 'http://app.example:8088/facts.json') {
+          return new Response(
+            JSON.stringify([
+              {
+                title: round === 0 ? 'App Fact V1' : 'App Fact V2',
+                url: '/',
+                content: '第二源应用持续在线且在第二轮更新了最新版本的产品事实知识内容。',
+              },
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      };
+
+      const snapshots: string[][] = [];
+      const stop = startSiteFactSync({
+        urls: ['https://blog.example/search.json', 'http://app.example:8088/facts.json'],
+        maxRecords: 20,
+        refreshHours: 1,
+        cacheDir: tmpDir,
+        retryDelayMs: 0,
+        fetchImpl: mockFetch as typeof fetch,
+        onSynced: (facts) => snapshots.push(facts.map((f) => f.topic)),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(snapshots[snapshots.length - 1]).toEqual([
+        '博客文章：Cached Blog Post',
+        '站点知识：App Fact V1',
+      ]);
+
+      round = 1;
+      await vi.advanceTimersByTimeAsync(3600 * 1000);
+      expect(snapshots[snapshots.length - 1]).toEqual([
+        '博客文章：Cached Blog Post',
+        '站点知识：App Fact V2',
+      ]);
+
+      // Adding a third source still reuses existing per-URL caches immediately
+      const reused = readSiteFactsCache(tmpDir, [
+        'https://blog.example/search.json',
+        'http://app.example:8088/facts.json',
+        'https://new.example/facts.json',
+      ]);
+      expect(reused.map((f) => f.topic)).toEqual([
+        '博客文章：Cached Blog Post',
+        '站点知识：App Fact V2',
+      ]);
+      stop();
+    } finally {
+      vi.useRealTimers();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

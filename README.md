@@ -10,7 +10,7 @@
 
 - **极简极客界面**：暗黑/浅色双主题、点阵网格画布、左下角运行时遥测、`⌘K` 快捷命令面板、斜杠命令（`/blog`、`/github`、`/clear`）、SSE 流式打字机与可折叠 `memory_hit` 记忆溯源。
 - **双路混合 RAG + 增量向量缓存**：支持中文 BM25 + 云端语义向量（默认阿里云百炼 `text-embedding-v4`）按 `0.68 语义 + 0.32 词法` 融合检索；向量按内容哈希与模型名指纹自动持久化至 `cache/embeddings.json`，重启零重复消耗。
-- **外部站点与应用知识自动同步**：在 `.env` 配置 `FACT_SITE_URLS`（支持逗号分隔多个博客或独立应用站点，含非 80 测试端口），后台自动按 `/facts.json → /llms.txt → /search.json → RSS/Atom → HTML` 抓取公开知识并缓存。
+- **外部站点、应用与 GitHub 仓库自动同步**：在 `.env` 配置 `FACT_SITE_URLS`（支持逗号分隔多个博客、独立应用站点或 GitHub 个人主页 URL），后台自动按 `GitHub Repos API / /facts.json → /llms.txt → /search.json → RSS/Atom → HTML` 抓取公开知识并按来源独立缓存。
 - **隐私优先的微信语感管线**：本地离线脚本 [`scripts/wechat_ingest.py`](scripts/wechat_ingest.py) 自动完成 PII 打码、连续气泡合并与问答样本提取，私密数据永不入公开 Git 仓库。
 - **单容器轻量运行**：React + Vite + Express + TypeScript 单镜像运行，常态内存约 15~30 MiB，2C2G 轻量服务器轻松承载。
 

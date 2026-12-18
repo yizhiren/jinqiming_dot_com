@@ -162,5 +162,5 @@ sequenceDiagram
 ### 5. 演进扩展点
 
 - **云端微调模型（SFT / LoRA）**：只需修改 `.env` 中的 `LLM_MODEL` 并重建容器，无需改动代码。
-- **外部站点事实自动同步**：在 `.env` 中配置 `FACT_SITE_URLS`（支持逗号分隔多个博客/应用站点及非 80 测试端口），服务启动后后台按 `/facts.json -> /llms.txt -> /search.json -> RSS/Atom -> HTML` 级联提取公开知识作为 `fact` 记忆并按 `FACT_SITE_REFRESH_HOURS` 定时刷新。
+- **外部站点事实自动同步**：在 `.env` 中配置 `FACT_SITE_URLS`（支持逗号分隔多个博客、应用站点及 GitHub 主页 URL），服务启动后后台自动拉取公开仓库列表或按 `/facts.json -> /llms.txt -> /search.json -> RSS/Atom -> HTML` 级联提取公开知识作为 `fact` 记忆，按源独立持久化缓存并按 `FACT_SITE_REFRESH_HOURS` 定时刷新。
 - **工具调用扩展**：当前为无副作用的记忆对话 Agent；如需扩展实时查询能力，可在 `server/src/llm.ts` 接入 OpenAI `tools` 循环，并在 SSE 协议中新增 `tool` 事件。

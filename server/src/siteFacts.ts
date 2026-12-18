@@ -369,19 +369,140 @@ async function fetchDirectEndpoint(
   return tryFeedXmlPath(parsed.origin, pathWithQuery, maxRecords, fetchImpl, retryDelayMs);
 }
 
-export async function fetchSiteFacts(
-  siteUrl: string,
-  maxRecords: number,
-  fetchImpl: typeof fetch = fetch,
-  retryDelayMs = 1200
-): Promise<MemoryRecord[]> {
-  const parsed = new URL(siteUrl);
-  const directKind = detectDirectKind(parsed.pathname);
-  if (directKind) {
-    return fetchDirectEndpoint(parsed, directKind, maxRecords, fetchImpl, retryDelayMs);
-  }
+function optString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' && value.trim() ? value.trim() : fallback;
+}
 
-  const origin = parsed.origin;
+interface ParsedGithubRepo {
+  name: string;
+  fullName: string;
+  url: string;
+  description: string;
+  language: string;
+  stars: number;
+  fork: boolean;
+  topics: string[];
+}
+
+function parseGithubRepo(item: unknown): ParsedGithubRepo | null {
+  if (typeof item !== 'object' || item === null) return null;
+  const rec = item as Record<string, unknown>;
+  const name = optString(rec.name);
+  if (!name) return null;
+  const fullName = optString(rec.full_name, name);
+  return {
+    name,
+    fullName,
+    url: optString(rec.html_url, `https://github.com/${fullName}`),
+    description: optString(rec.description),
+    language: optString(rec.language),
+    stars: typeof rec.stargazers_count === 'number' ? rec.stargazers_count : 0,
+    fork: rec.fork === true,
+    topics: toStringArray(rec.topics),
+  };
+}
+
+function formatRepoLine(repo: ParsedGithubRepo): string {
+  const meta = [repo.language || '未标注语言', repo.stars > 0 ? `★${repo.stars}` : '']
+    .filter(Boolean)
+    .join('，');
+  const desc = repo.description ? `：${repo.description}` : '';
+  return `${repo.name}（${meta}）${desc}`;
+}
+
+function formatRepoDetail(repo: ParsedGithubRepo): string {
+  const parts = [
+    `GitHub 原创开源仓库 ${repo.fullName}（${repo.url}）`,
+    repo.language ? `主要开发语言为 ${repo.language}` : '未标注主语言',
+    repo.stars > 0 ? `获得 ${repo.stars} 个 Star` : '',
+    repo.description ? `仓库简介：${repo.description}` : '仓库暂未填写单独简介',
+    repo.topics.length > 0 ? `相关主题标签：${repo.topics.join('、')}` : '',
+  ];
+  return `${parts.filter(Boolean).join('；')}。`;
+}
+
+export function recordsFromGithubRepos(
+  username: string,
+  items: unknown[],
+  maxRecords: number
+): MemoryRecord[] {
+  const repos = items.map(parseGithubRepo).filter((r): r is ParsedGithubRepo => r !== null);
+  if (repos.length === 0) return [];
+  const originals = repos.filter((r) => !r.fork);
+  const forks = repos.filter((r) => r.fork);
+  const profileUrl = `https://github.com/${username}`;
+  const articles: ParsedArticle[] = [];
+
+  if (originals.length > 0) {
+    articles.push({
+      title: `GitHub 原创仓库总览（${username}）`,
+      url: profileUrl,
+      text: `我的 GitHub 账号 ${username}（${profileUrl}）共有 ${originals.length} 个公开原创仓库，按最近更新排序包括：${originals.map(formatRepoLine).join('；')}。`,
+      tags: ['GitHub', username, '开源仓库', '代码仓库'],
+    });
+  }
+  if (forks.length > 0) {
+    articles.push({
+      title: `GitHub Fork 仓库列表（${username}）`,
+      url: profileUrl,
+      text: `我的 GitHub 账号 ${username}（${profileUrl}）还 Fork 收藏了 ${forks.length} 个开源项目（非原创，仅学习或镜像参考）：${forks.map(formatRepoLine).join('；')}。`,
+      tags: ['GitHub', username, 'Fork', '开源项目'],
+    });
+  }
+  for (const repo of originals) {
+    const repoTags = ['GitHub', username, repo.name, repo.language, ...repo.topics].filter(Boolean);
+    articles.push({
+      title: `GitHub 仓库：${repo.name}`,
+      url: repo.url,
+      text: formatRepoDetail(repo),
+      tags: repoTags,
+    });
+  }
+  return buildRecordsFromArticles(articles, maxRecords, '');
+}
+
+function extractGithubReposTarget(parsed: URL): { username: string; apiUrl: string } | null {
+  const host = parsed.hostname.toLowerCase();
+  const profileMatch = /^\/([^/]+)\/?$/.exec(parsed.pathname);
+  if ((host === 'github.com' || host === 'www.github.com') && profileMatch) {
+    const username = profileMatch[1];
+    return {
+      username,
+      apiUrl: `https://api.github.com/users/${username}/repos?sort=updated&per_page=100`,
+    };
+  }
+  const apiMatch = /^\/users\/([^/]+)\/repos\/?$/.exec(parsed.pathname);
+  if (host === 'api.github.com' && apiMatch) {
+    const query = parsed.search || '?sort=updated&per_page=100';
+    return { username: apiMatch[1], apiUrl: `${parsed.origin}${parsed.pathname}${query}` };
+  }
+  return null;
+}
+
+async function tryGithubRepos(
+  username: string,
+  apiUrl: string,
+  maxRecords: number,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<MemoryRecord[]> {
+  const raw = await fetchTextWithTimeout(apiUrl, fetchImpl, 45000, retryDelayMs);
+  if (!raw) return [];
+  try {
+    const items = extractJsonItemArray(JSON.parse(raw));
+    return recordsFromGithubRepos(username, items, maxRecords);
+  } catch {
+    return [];
+  }
+}
+
+async function discoverSiteFacts(
+  siteUrl: string,
+  origin: string,
+  maxRecords: number,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<MemoryRecord[]> {
   const fromFacts = await tryJsonIndex(
     origin,
     '/facts.json',
@@ -412,29 +533,82 @@ export async function fetchSiteFacts(
   return html ? recordsFromHtmlPage(siteUrl, html).slice(0, maxRecords) : [];
 }
 
+export async function fetchSiteFacts(
+  siteUrl: string,
+  maxRecords: number,
+  fetchImpl: typeof fetch = fetch,
+  retryDelayMs = 1200
+): Promise<MemoryRecord[]> {
+  const parsed = new URL(siteUrl);
+  const githubTarget = extractGithubReposTarget(parsed);
+  if (githubTarget) {
+    return tryGithubRepos(
+      githubTarget.username,
+      githubTarget.apiUrl,
+      maxRecords,
+      fetchImpl,
+      retryDelayMs
+    );
+  }
+
+  const directKind = detectDirectKind(parsed.pathname);
+  if (directKind) {
+    return fetchDirectEndpoint(parsed, directKind, maxRecords, fetchImpl, retryDelayMs);
+  }
+
+  return discoverSiteFacts(siteUrl, parsed.origin, maxRecords, fetchImpl, retryDelayMs);
+}
+
+function flattenByUrl(
+  urls: string[],
+  byUrl: Record<string, MemoryRecord[]>,
+  maxRecords: number
+): MemoryRecord[] {
+  const collected: MemoryRecord[] = [];
+  for (const url of urls) {
+    const items = byUrl[url];
+    if (Array.isArray(items)) collected.push(...items);
+  }
+  return collected.slice(0, maxRecords);
+}
+
+async function syncSiteFactsByUrl(
+  urls: string[],
+  maxRecords: number,
+  previousByUrl: Record<string, MemoryRecord[]>,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<{ byUrl: Record<string, MemoryRecord[]>; records: MemoryRecord[] }> {
+  if (urls.length === 0 || maxRecords <= 0) return { byUrl: {}, records: [] };
+  const perSiteLimit = Math.max(1, Math.ceil(maxRecords / urls.length));
+  const merged: Record<string, MemoryRecord[]> = {};
+
+  for (const url of urls) {
+    const fresh = await fetchSiteFacts(url, perSiteLimit, fetchImpl, retryDelayMs);
+    if (fresh.length > 0) {
+      merged[url] = fresh;
+    } else if (previousByUrl[url]?.length) {
+      merged[url] = previousByUrl[url].slice(0, perSiteLimit);
+    }
+  }
+  return { byUrl: merged, records: flattenByUrl(urls, merged, maxRecords) };
+}
+
 export async function syncAllSiteFacts(
   urls: string[],
   maxRecords: number,
   fetchImpl: typeof fetch = fetch,
   retryDelayMs = 1200
 ): Promise<MemoryRecord[]> {
-  if (urls.length === 0 || maxRecords <= 0) return [];
-  const collected: MemoryRecord[] = [];
-  const perSiteLimit = Math.max(1, Math.ceil(maxRecords / urls.length));
-
-  for (const url of urls) {
-    if (collected.length >= maxRecords) break;
-    const remaining = maxRecords - collected.length;
-    const items = await fetchSiteFacts(url, Math.min(perSiteLimit, remaining), fetchImpl, retryDelayMs);
-    collected.push(...items);
-  }
-  return collected.slice(0, maxRecords);
+  const result = await syncSiteFactsByUrl(urls, maxRecords, {}, fetchImpl, retryDelayMs);
+  return result.records;
 }
 
 interface SiteFactsCachePayload {
   urlsKey: string;
   updatedAt: string;
   records: MemoryRecord[];
+  byUrl?: Record<string, MemoryRecord[]>;
 }
 
 function cacheFilePath(cacheDir: string): string {
@@ -445,22 +619,38 @@ function urlsFingerprint(urls: string[]): string {
   return [...urls].sort().join(',');
 }
 
-export function readSiteFactsCache(cacheDir: string, urls: string[]): MemoryRecord[] {
+function readSiteFactsCachePayload(cacheDir: string): SiteFactsCachePayload | null {
   const filePath = cacheFilePath(cacheDir);
-  if (!fs.existsSync(filePath)) return [];
+  if (!fs.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as SiteFactsCachePayload;
-    if (parsed.urlsKey !== urlsFingerprint(urls) || !Array.isArray(parsed.records)) return [];
-    return parsed.records;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as SiteFactsCachePayload;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function readSiteFactsByUrl(cacheDir: string): Record<string, MemoryRecord[]> {
+  const parsed = readSiteFactsCachePayload(cacheDir);
+  if (!parsed || typeof parsed.byUrl !== 'object' || parsed.byUrl === null) return {};
+  return parsed.byUrl;
+}
+
+export function readSiteFactsCache(cacheDir: string, urls: string[]): MemoryRecord[] {
+  const parsed = readSiteFactsCachePayload(cacheDir);
+  if (!parsed) return [];
+  if (parsed.byUrl && typeof parsed.byUrl === 'object') {
+    const merged = flattenByUrl(urls, parsed.byUrl, Number.MAX_SAFE_INTEGER);
+    if (merged.length > 0) return merged;
+  }
+  if (parsed.urlsKey !== urlsFingerprint(urls) || !Array.isArray(parsed.records)) return [];
+  return parsed.records;
 }
 
 export function writeSiteFactsCache(
   cacheDir: string,
   urls: string[],
-  records: MemoryRecord[]
+  records: MemoryRecord[],
+  byUrl?: Record<string, MemoryRecord[]>
 ): void {
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
@@ -468,6 +658,7 @@ export function writeSiteFactsCache(
       urlsKey: urlsFingerprint(urls),
       updatedAt: new Date().toISOString(),
       records,
+      ...(byUrl ? { byUrl } : {}),
     };
     fs.writeFileSync(cacheFilePath(cacheDir), JSON.stringify(payload), 'utf-8');
   } catch {
@@ -485,24 +676,34 @@ export interface SiteSyncOptions {
   fetchImpl?: typeof fetch;
 }
 
+function restoreInitialCache(options: SiteSyncOptions): Record<string, MemoryRecord[]> {
+  if (!options.cacheDir) return {};
+  const cached = readSiteFactsCache(options.cacheDir, options.urls);
+  if (cached.length > 0) options.onSynced(cached);
+  return readSiteFactsByUrl(options.cacheDir);
+}
+
 export function startSiteFactSync(options: SiteSyncOptions): () => void {
   if (options.urls.length === 0) return () => {};
 
-  if (options.cacheDir) {
-    const cached = readSiteFactsCache(options.cacheDir, options.urls);
-    if (cached.length > 0) options.onSynced(cached);
-  }
+  let cachedByUrl = restoreInitialCache(options);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const retryDelayMs = options.retryDelayMs ?? 1200;
 
   const run = async () => {
-    const facts = await syncAllSiteFacts(
+    const result = await syncSiteFactsByUrl(
       options.urls,
       options.maxRecords,
-      options.fetchImpl,
-      options.retryDelayMs
+      cachedByUrl,
+      fetchImpl,
+      retryDelayMs
     );
-    if (facts.length === 0) return;
-    if (options.cacheDir) writeSiteFactsCache(options.cacheDir, options.urls, facts);
-    options.onSynced(facts);
+    if (result.records.length === 0) return;
+    cachedByUrl = result.byUrl;
+    if (options.cacheDir) {
+      writeSiteFactsCache(options.cacheDir, options.urls, result.records, result.byUrl);
+    }
+    options.onSynced(result.records);
   };
 
   void run();
