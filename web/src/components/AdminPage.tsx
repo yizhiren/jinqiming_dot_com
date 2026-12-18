@@ -784,7 +784,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({ profile, theme, onToggleTh
                       >
                         {entry.visitorId.slice(0, 6)}
                       </td>
-                      <td className="max-w-sm py-2.5 pr-4 break-words">{entry.question}</td>
+                      <td className="max-w-sm py-2.5 pr-4 break-words">
+                        {entry.mode && (
+                          <span
+                            className="font-mono-geek mr-1.5 rounded px-1.5 py-0.5 text-[10.5px]"
+                            style={{
+                              backgroundColor: 'var(--bg-elevated)',
+                              border: '1px solid var(--border-subtle)',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {entry.mode}
+                          </span>
+                        )}
+                        {entry.question}
+                      </td>
                       <td className="max-w-xs py-2.5 pr-4 text-[11.5px]" style={{ color: 'var(--text-secondary)' }}>
                         <span className="font-mono-geek mr-1.5" style={{ color: 'var(--accent)' }}>
                           [{entry.hitCount}]

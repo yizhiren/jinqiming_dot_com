@@ -23,6 +23,12 @@ export interface ProfileChatConfig {
   inputPlaceholder: string;
 }
 
+export interface PersonaModeOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 export interface ProfileFooterConfig {
   copyright?: string;
   icp?: string;
@@ -89,6 +95,7 @@ export interface ChatAuditEntry {
   id: string;
   timestamp: string;
   visitorId: string;
+  mode?: string;
   question: string;
   hitCount: number;
   topTopics: string[];
@@ -149,6 +156,7 @@ export interface UIMessage {
   error?: boolean;
   meta?: {
     mode: 'live' | 'demo';
+    personaMode?: string;
     model: string;
     retrievalMs: number;
     memories: RetrievedMemory[];

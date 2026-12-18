@@ -18,17 +18,21 @@
   -> 同步 instance/ 到服务器 -> docker compose restart（服务端自动按 text-embedding-v4 增量补算向量）
 ```
 
-## 第一步：本地脱敏提取到待审区（不修改线上文件）
+## 第一步：本地脱敏提取到待审区（支持多模式分流）
 
-支持直读解密后的标准 SQLite 汇总库（`wechat.db`，含 `contacts`/`chats`/`messages` 表）以及 CSV/JSON/TXT：
+支持直读解密后的标准 SQLite 汇总库（`wechat.db`，含 `contacts`/`chats`/`messages` 表）以及 CSV/JSON/TXT；可通过重复 `--mode-spec` 将指定联系人精准分流到独立模式（如工作 / 朋友 / 亲人 / 情侣），其余私聊自动归入 `--default-mode`：
 
 ```bash
 python3 scripts/wechat_ingest.py \
   --input /path/to/export/wechat.db \
   --only-private \
+  --default-mode work \
+  --mode-spec "friend=联系人A" \
+  --mode-spec "family=联系人B" \
+  --mode-spec "partner=联系人C" \
   --stage-dir ./instance/wechat_staging \
-  --max-records 150 \
-  --max-per-chat 8 \
+  --max-records 80 \
+  --max-per-chat 6 \
   --export-sft
 ```
 

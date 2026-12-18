@@ -5,7 +5,13 @@ import { CommandPalette } from './components/CommandPalette';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
-import type { ProfileConfig, PublicSiteStats, RuntimeStatus, UIMessage } from './types';
+import type {
+  PersonaModeOption,
+  ProfileConfig,
+  PublicSiteStats,
+  RuntimeStatus,
+  UIMessage,
+} from './types';
 
 const DEFAULT_PROFILE: ProfileConfig = {
   site: {
@@ -41,6 +47,8 @@ export function App() {
   const [profile, setProfile] = useState<ProfileConfig>(DEFAULT_PROFILE);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [siteStats, setSiteStats] = useState<PublicSiteStats | null>(null);
+  const [modes, setModes] = useState<PersonaModeOption[]>([]);
+  const [activeMode, setActiveMode] = useState<string>('');
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [showMemoryTrace, setShowMemoryTrace] = useState(true);
@@ -67,6 +75,8 @@ export function App() {
             profile?: ProfileConfig;
             runtime?: RuntimeStatus;
             stats?: PublicSiteStats | null;
+            modes?: PersonaModeOption[];
+            defaultMode?: string;
           } | null
         ) => {
           if (data?.profile) {
@@ -80,6 +90,10 @@ export function App() {
           }
           if (data?.stats) {
             setSiteStats(data.stats);
+          }
+          if (Array.isArray(data?.modes) && data.modes.length > 0) {
+            setModes(data.modes);
+            setActiveMode((prev) => prev || data.defaultMode || data.modes![0].id);
           }
         }
       )
@@ -180,7 +194,11 @@ export function App() {
         const response = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text, history: historyPayload }),
+          body: JSON.stringify({
+            message: text,
+            history: historyPayload,
+            ...(activeMode ? { mode: activeMode } : {}),
+          }),
           signal: controller.signal,
         });
 
@@ -276,7 +294,7 @@ export function App() {
         );
       }
     },
-    [handleClearChat, handleToggleTheme, isStreaming, messages, profile.links]
+    [activeMode, handleClearChat, handleToggleTheme, isStreaming, messages, profile.links]
   );
 
   if (isAdminRoute) {
@@ -301,6 +319,9 @@ export function App() {
         <ChatStage
           profile={profile}
           runtime={runtime}
+          modes={modes}
+          activeMode={activeMode}
+          onSelectMode={setActiveMode}
           messages={messages}
           isStreaming={isStreaming}
           showMemoryTrace={showMemoryTrace}

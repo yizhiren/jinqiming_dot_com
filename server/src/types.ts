@@ -55,10 +55,23 @@ export interface ProfileConfig {
   starterPrompts: StarterPrompt[];
 }
 
+export interface PersonaModeOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface PersonaModeConfig extends PersonaModeOption {
+  voiceStyle?: string[];
+  catchphrases?: string[];
+}
+
 export interface PersonaConfig {
   version: string;
   name: string;
   identitySummary: string;
+  defaultMode?: string;
+  modes?: PersonaModeConfig[];
   voiceStyle: string[];
   catchphrases: string[];
   systemPromptTemplate: string;
@@ -67,6 +80,7 @@ export interface PersonaConfig {
 export interface MemoryRecord {
   id: string;
   type: 'fact' | 'style';
+  mode?: string;
   topic: string;
   tags?: string[];
   content?: string;

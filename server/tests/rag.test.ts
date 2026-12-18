@@ -188,4 +188,83 @@ describe('KnowledgeEngine', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('isolates style retrieval by persona mode while sharing facts and falling back safely', async () => {
+    const { dir, instanceDir, templatesDir } = createFixtureDir();
+    try {
+      fs.writeFileSync(
+        path.join(instanceDir, 'persona.json'),
+        JSON.stringify({
+          version: '2.1-modes',
+          name: 'Lin',
+          identitySummary: 'Private Lin',
+          defaultMode: 'work',
+          modes: [
+            { id: 'work', label: '工作', description: '工程讨论', voiceStyle: ['结构清晰简洁。'] },
+            { id: 'friend', label: '朋友', description: '轻松吐槽', voiceStyle: ['随意幽默一点。'] },
+            { id: 'family', label: '亲人', description: '温和关心', voiceStyle: ['语气柔和耐心。'] },
+          ],
+          voiceStyle: ['自然说话。'],
+          catchphrases: [],
+          systemPromptTemplate: 'Owner={{name}}\n{{voiceStyleBullets}}\n{{factMemories}}\n{{styleExamples}}',
+        })
+      );
+      fs.writeFileSync(
+        path.join(instanceDir, 'memories.jsonl'),
+        [
+          JSON.stringify({ id: 'f-1', type: 'fact', topic: '架构', content: '架构核心是边界清晰。' }),
+          JSON.stringify({
+            id: 's-global',
+            type: 'style',
+            topic: '通用',
+            userPrompt: '最近怎么样？',
+            assistantReply: '挺好的，照常折腾。',
+          }),
+          JSON.stringify({
+            id: 's-work',
+            type: 'style',
+            mode: 'work',
+            topic: '工作',
+            userPrompt: '方案怎么定？',
+            assistantReply: '先跑通闭环再优化。',
+          }),
+          JSON.stringify({
+            id: 's-friend',
+            type: 'style',
+            mode: 'friend',
+            topic: '朋友',
+            userPrompt: '周末干嘛？',
+            assistantReply: '别提了，先躺平再说。',
+          }),
+        ].join('\n')
+      );
+
+      const config = loadAppConfig({ INSTANCE_DIR: instanceDir, TEMPLATES_DIR: templatesDir });
+      const engine = new KnowledgeEngine(config, 'lin.example');
+
+      const modesInfo = engine.getModes();
+      expect(modesInfo.defaultMode).toBe('work');
+      expect(modesInfo.modes.map((m) => m.id)).toEqual(['work', 'friend', 'family']);
+
+      // Friend mode retrieves shared facts + ONLY friend styles
+      const friendRes = await engine.retrieve('聊聊架构和周末', { mode: 'friend' });
+      expect(friendRes.facts.map((f) => f.id)).toContain('f-1');
+      expect(friendRes.styles.map((s) => s.id)).toEqual(['s-friend']);
+
+      // Family mode has no dedicated style yet -> falls back to global (!mode) style
+      const familyRes = await engine.retrieve('最近怎么样', { mode: 'family' });
+      expect(familyRes.styles.map((s) => s.id)).toEqual(['s-global']);
+
+      // Unknown mode resolves safely to defaultMode ('work')
+      const unknownRes = await engine.retrieve('方案怎么定', { mode: 'non-existent' });
+      expect(unknownRes.styles.map((s) => s.id)).toEqual(['s-work']);
+
+      const friendPrompt = engine.buildSystemPrompt(friendRes.facts, friendRes.styles, 'friend');
+      expect(friendPrompt).toContain('朋友');
+      expect(friendPrompt).toContain('随意幽默一点');
+      expect(friendPrompt).not.toContain('语气柔和耐心');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

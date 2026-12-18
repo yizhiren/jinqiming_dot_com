@@ -10,12 +10,15 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
-import type { ProfileConfig, RuntimeStatus, UIMessage } from '../types';
+import type { PersonaModeOption, ProfileConfig, RuntimeStatus, UIMessage } from '../types';
 import { MessageContent } from './MessageContent';
 
 interface ChatStageProps {
   profile: ProfileConfig;
   runtime: RuntimeStatus | null;
+  modes: PersonaModeOption[];
+  activeMode: string;
+  onSelectMode: (modeId: string) => void;
   messages: UIMessage[];
   isStreaming: boolean;
   showMemoryTrace: boolean;
@@ -95,6 +98,9 @@ function MemoryTracePill({
 export const ChatStage: React.FC<ChatStageProps> = ({
   profile,
   runtime,
+  modes,
+  activeMode,
+  onSelectMode,
   messages,
   isStreaming,
   showMemoryTrace,
@@ -148,16 +154,51 @@ export const ChatStage: React.FC<ChatStageProps> = ({
     >
       {/* Chat Workspace Header */}
       <div
-        className="flex items-center justify-between px-4 py-3 sm:px-5"
+        className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-5"
         style={{ borderBottom: '1px solid var(--border-subtle)' }}
       >
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span
             className="font-mono-geek text-[12.5px] font-medium"
             style={{ color: 'var(--text-primary)' }}
           >
             ~/chat/{profile.identity.handle}
           </span>
+
+          {modes.length > 1 && (
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg p-0.5"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+              }}
+              role="tablist"
+              aria-label="对话人格模式"
+            >
+              {modes.map((m) => {
+                const selected = m.id === activeMode;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    disabled={isStreaming}
+                    onClick={() => onSelectMode(m.id)}
+                    title={m.description || `${m.label}模式`}
+                    className="font-mono-geek cursor-pointer rounded-md px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50"
+                    style={{
+                      backgroundColor: selected ? 'var(--accent-dim)' : 'transparent',
+                      border: `1px solid ${selected ? 'var(--accent-border)' : 'transparent'}`,
+                      color: selected ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -208,7 +249,10 @@ export const ChatStage: React.FC<ChatStageProps> = ({
               }}
             >
               <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-              <span>$ ./talk --to {profile.identity.handle}</span>
+              <span>
+                $ ./talk --to {profile.identity.handle}
+                {activeMode ? ` --mode ${activeMode}` : ''}
+              </span>
             </div>
 
             <h2 className="m-0 text-2xl font-semibold tracking-tight sm:text-[28px]">

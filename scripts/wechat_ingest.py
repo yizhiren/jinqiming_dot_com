@@ -150,11 +150,17 @@ def contains_blocked_name(text: str, name_index: dict[str, list[str]]) -> bool:
     return False
 
 
-def load_sqlite_chats(db_path: Path, only_private: bool = True) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+def load_sqlite_chats_with_names(
+    db_path: Path, only_private: bool = True
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str], set[str]]:
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         contact_names = _read_contact_names(conn)
         kind_clause = "AND c.kind = 'person' AND m.chat NOT LIKE '%@chatroom'" if only_private else ""
+        chat_rows = conn.execute(
+            f"SELECT username, name FROM chats WHERE kind = 'person'" if only_private else "SELECT username, name FROM chats"
+        ).fetchall()
+        chat_names = {str(u): str(n or "") for u, n in chat_rows}
         query = (
             "SELECT m.chat, m.ts, m.direction, m.text "
             "FROM messages m JOIN chats c ON m.chat = c.username "
@@ -164,9 +170,35 @@ def load_sqlite_chats(db_path: Path, only_private: bool = True) -> tuple[dict[st
         by_chat: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for chat_id, ts, direction, text in conn.execute(query):
             by_chat[chat_id].append({"is_self": direction == "out", "content": str(text), "ts": float(ts)})
-        return dict(by_chat), contact_names
+        for cid in chat_names:
+            by_chat.setdefault(cid, [])
+        return dict(by_chat), chat_names, contact_names
     finally:
         conn.close()
+
+
+def load_sqlite_chats(db_path: Path, only_private: bool = True) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    by_chat, _chat_names, contact_names = load_sqlite_chats_with_names(db_path, only_private=only_private)
+    return by_chat, contact_names
+
+
+def partition_chats_by_mode(
+    chats_msgs: dict[str, list[dict[str, Any]]],
+    chat_names: dict[str, str],
+    mode_specs: dict[str, list[str]],
+    default_mode: str = "work",
+) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    name_to_mode: dict[str, str] = {}
+    grouped: dict[str, dict[str, list[dict[str, Any]]]] = {default_mode: {}}
+    for mode_id, exact_names in mode_specs.items():
+        grouped.setdefault(mode_id, {})
+        for exact in exact_names:
+            name_to_mode[exact.strip()] = mode_id
+
+    for chat_id, msgs in chats_msgs.items():
+        target_mode = name_to_mode.get(chat_names.get(chat_id, "").strip(), default_mode)
+        grouped[target_mode][chat_id] = msgs
+    return grouped
 
 
 def _read_contact_names(conn: sqlite3.Connection) -> set[str]:
@@ -408,23 +440,38 @@ def _select_diverse_top(
     return selected
 
 
-def write_staging_bundle(
-    stage_dir: Path,
-    records: list[dict[str, Any]],
-    report: dict[str, Any],
-    export_sft: bool = False,
-) -> None:
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    with (stage_dir / "candidates.jsonl").open("w", encoding="utf-8") as f:
-        for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+def extract_multi_mode_records(
+    grouped_chats: dict[str, dict[str, list[dict[str, Any]]]],
+    extra_redact_words: list[str],
+    blocked_names: set[str],
+    max_per_mode: int = 80,
+    max_per_chat: int = 6,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    all_records: list[dict[str, Any]] = []
+    mode_reports: dict[str, dict[str, Any]] = {}
+    for mode_id, mode_chats in grouped_chats.items():
+        effective_per_chat = max_per_mode if len(mode_chats) <= 2 else max_per_chat
+        recs, report = extract_private_qa_records(
+            mode_chats,
+            extra_redact_words=extra_redact_words,
+            blocked_names=blocked_names,
+            max_records=max_per_mode,
+            max_per_chat=effective_per_chat,
+        )
+        for rec in recs:
+            key = rec["id"].split("-")[-1]
+            rec["id"] = f"wx-style-{mode_id}-{key}"
+            rec["mode"] = mode_id
+        all_records.extend(recs)
+        mode_reports[mode_id] = report
+    return all_records, mode_reports
 
-    (stage_dir / "style_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
 
+def _write_review_markdown(path: Path, title: str, records: list[dict[str, Any]]) -> None:
     md_lines = [
-        "# 微信 1 对 1 私聊语感样板审核清单",
+        f"# {title}",
         "",
-        "> **使用方式**：在编辑器中快速浏览，**删除任何不想公开的条目块**（保留条目对应的 `wx-style-...` ID 行即表示保留），保存后执行合并命令安全写入 `instance/memories.jsonl`。",
+        "> **使用方式**：在编辑器中浏览，**删除任何不想公开的条目块**（保留对应的 `wx-style-...` ID 行即表示保留），保存后执行 `--merge-staging` 安全合入 `instance/memories.jsonl`。",
         f"> 候选总数：**{len(records)}** 条（已排除群聊、隐私敏感词与联系人真名）",
         "",
     ]
@@ -437,19 +484,61 @@ def write_staging_bundle(
                 "",
             ]
         )
-    (stage_dir / "review_candidates.md").write_text("\n".join(md_lines), encoding="utf-8")
+    path.write_text("\n".join(md_lines), encoding="utf-8")
 
+
+def _write_sft_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8") as f:
+        for rec in records:
+            sample = {
+                "messages": [
+                    {"role": "user", "content": rec["userPrompt"]},
+                    {"role": "assistant", "content": rec["assistantReply"]},
+                ]
+            }
+            f.write(json.dumps(sample, ensure_ascii=False) + "\n")
+
+
+def write_staging_bundle(
+    stage_dir: Path,
+    records: list[dict[str, Any]],
+    report: dict[str, Any],
+    export_sft: bool = False,
+) -> None:
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    with (stage_dir / "candidates.jsonl").open("w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    (stage_dir / "style_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_review_markdown(stage_dir / "review_candidates.md", "微信 1 对 1 私聊语感样板审核清单", records)
     if export_sft:
-        sft_path = stage_dir / "sft_candidates.jsonl"
-        with sft_path.open("w", encoding="utf-8") as f:
-            for rec in records:
-                sample = {
-                    "messages": [
-                        {"role": "user", "content": rec["userPrompt"]},
-                        {"role": "assistant", "content": rec["assistantReply"]},
-                    ]
-                }
-                f.write(json.dumps(sample, ensure_ascii=False) + "\n")
+        _write_sft_jsonl(stage_dir / "sft_candidates.jsonl", records)
+
+
+def write_multi_mode_staging(
+    stage_dir: Path,
+    all_records: list[dict[str, Any]],
+    mode_reports: dict[str, dict[str, Any]],
+    export_sft: bool = False,
+) -> None:
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    with (stage_dir / "candidates.jsonl").open("w", encoding="utf-8") as f:
+        for rec in all_records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    (stage_dir / "mode_reports.json").write_text(
+        json.dumps(mode_reports, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    by_mode: dict[str, list[dict[str, Any]]] = {m: [] for m in mode_reports}
+    for rec in all_records:
+        by_mode.setdefault(str(rec.get("mode", "work")), []).append(rec)
+    for mode_id, recs in by_mode.items():
+        _write_review_markdown(
+            stage_dir / f"review_{mode_id}.md",
+            f"微信私聊语感审核清单 · [{mode_id}] 模式",
+            recs,
+        )
+        if export_sft:
+            _write_sft_jsonl(stage_dir / f"sft_{mode_id}.jsonl", recs)
 
 
 def merge_reviewed_candidates(
@@ -457,7 +546,27 @@ def merge_reviewed_candidates(
     review_md: Path,
     target_memories_jsonl: Path,
 ) -> dict[str, int]:
-    approved_ids = set(re.findall(r"\bwx-(?:style|fact)-[0-9a-f]{6,16}\b", review_md.read_text(encoding="utf-8")))
+    return _merge_with_review_files(candidates_jsonl, [review_md], target_memories_jsonl)
+
+
+def merge_staging_dir(stage_dir: Path, target_memories_jsonl: Path) -> dict[str, int]:
+    review_files = sorted(stage_dir.glob("review_*.md"))
+    if not review_files:
+        review_files = [stage_dir / "review_candidates.md"]
+    return _merge_with_review_files(stage_dir / "candidates.jsonl", review_files, target_memories_jsonl)
+
+
+def _merge_with_review_files(
+    candidates_jsonl: Path,
+    review_files: list[Path],
+    target_memories_jsonl: Path,
+) -> dict[str, int]:
+    approved_ids: set[str] = set()
+    id_re = re.compile(r"\bwx-(?:style|fact)-[a-z0-9_-]{6,32}\b")
+    for md_file in review_files:
+        if md_file.exists():
+            approved_ids.update(id_re.findall(md_file.read_text(encoding="utf-8")))
+
     approved_records: list[dict[str, Any]] = []
     for line in candidates_jsonl.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -483,12 +592,21 @@ def merge_reviewed_candidates(
     return {"keptExisting": len(existing_non_wx), "mergedWechat": len(approved_records)}
 
 
+def _parse_mode_specs(raw_specs: list[str]) -> dict[str, list[str]]:
+    specs: dict[str, list[str]] = {}
+    for raw in raw_specs:
+        if "=" not in raw:
+            continue
+        mode_id, names_csv = raw.split("=", 1)
+        mode_id = mode_id.strip()
+        names = [n.strip() for n in names_csv.split(",") if n.strip()]
+        if mode_id and names:
+            specs.setdefault(mode_id, []).extend(names)
+    return specs
+
+
 def _run_merge_mode(stage_dir: Path, output_dir: Path) -> int:
-    summary = merge_reviewed_candidates(
-        stage_dir / "candidates.jsonl",
-        stage_dir / "review_candidates.md",
-        output_dir / "memories.jsonl",
-    )
+    summary = merge_staging_dir(stage_dir, output_dir / "memories.jsonl")
     print(
         f"Merged safely into {output_dir / 'memories.jsonl'}: "
         f"kept {summary['keptExisting']} hand-written records + {summary['mergedWechat']} approved WeChat records."
@@ -501,11 +619,18 @@ def main() -> int:
     parser.add_argument("--input", help="Path to exported WeChat .db / .csv / .json / .txt file")
     parser.add_argument("--self-name", default="我", help="Comma-separated self display names (for CSV/JSON/TXT)")
     parser.add_argument("--only-private", action="store_true", help="SQLite only: exclude group chats")
+    parser.add_argument(
+        "--mode-spec",
+        action="append",
+        default=[],
+        help="Repeatable mode mapping: mode_id=ExactChatName1,ExactChatName2 (unmatched private chats go to --default-mode)",
+    )
+    parser.add_argument("--default-mode", default="work", help="Default mode for unmatched chats when using --mode-spec")
     parser.add_argument("--stage-dir", default="./instance/wechat_staging", help="Staging directory for review")
     parser.add_argument("--merge-staging", help="Merge reviewed staging dir into --output-dir/memories.jsonl")
     parser.add_argument("--output-dir", default="./instance", help="Target instance directory (gitignored)")
     parser.add_argument("--redact-words", default="", help="Comma-separated custom sensitive words to mask")
-    parser.add_argument("--max-records", type=int, default=150, help="Max candidate Q&A records to stage")
+    parser.add_argument("--max-records", type=int, default=150, help="Max candidate Q&A records (or per mode when --mode-spec is used)")
     parser.add_argument("--max-per-chat", type=int, default=8, help="Max candidate Q&A records per contact")
     parser.add_argument("--export-sft", action="store_true", help="Also export OpenAI SFT JSONL into staging dir")
     args = parser.parse_args()
@@ -522,6 +647,21 @@ def main() -> int:
         return 1
 
     extra_words = [w.strip() for w in args.redact_words.split(",") if w.strip()]
+    stage_dir = Path(args.stage_dir).expanduser().resolve()
+    mode_specs = _parse_mode_specs(args.mode_spec)
+
+    if input_path.suffix.lower() == ".db" and mode_specs:
+        chats_msgs, chat_names, contact_names = load_sqlite_chats_with_names(input_path, only_private=args.only_private)
+        grouped = partition_chats_by_mode(chats_msgs, chat_names, mode_specs, default_mode=args.default_mode)
+        records, reports = extract_multi_mode_records(
+            grouped, extra_words, contact_names, max_per_mode=args.max_records, max_per_chat=args.max_per_chat
+        )
+        write_multi_mode_staging(stage_dir, records, reports, export_sft=args.export_sft)
+        print(f"Staged {len(records)} multi-mode candidates into {stage_dir}")
+        for mid, rep in reports.items():
+            print(f"  [{mid}] chats={rep['scannedPrivateChats']} turns={rep['totalSelfTurns']} staged={rep['exportedCandidates']}")
+        return 0
+
     if input_path.suffix.lower() == ".db":
         chats_msgs, contact_names = load_sqlite_chats(input_path, only_private=args.only_private)
     else:
@@ -531,7 +671,6 @@ def main() -> int:
     records, report = extract_private_qa_records(
         chats_msgs, extra_words, contact_names, max_records=args.max_records, max_per_chat=args.max_per_chat
     )
-    stage_dir = Path(args.stage_dir).expanduser().resolve()
     write_staging_bundle(stage_dir, records, report, export_sft=args.export_sft)
     print(
         f"Staged {len(records)} candidates from {report['scannedPrivateChats']} chats "

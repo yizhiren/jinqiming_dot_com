@@ -14,6 +14,7 @@ export interface ChatAuditEntry {
   id: string;
   timestamp: string;
   visitorId: string;
+  mode?: string;
   question: string;
   hitCount: number;
   topTopics: string[];
@@ -43,6 +44,7 @@ export interface AdminAnalyticsSnapshot {
 
 export interface RecordChatInput {
   clientIp: string;
+  mode?: string;
   question: string;
   hitCount: number;
   topTopics: string[];
@@ -235,6 +237,7 @@ export class AnalyticsStore {
       id: `${nowDate.getTime().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
       timestamp: nowDate.toISOString(),
       visitorId: this.hashVisitor(input.clientIp),
+      ...(input.mode ? { mode: input.mode } : {}),
       question: input.question.slice(0, 240),
       hitCount: input.hitCount,
       topTopics: input.topTopics.slice(0, 3),

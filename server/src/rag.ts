@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataFile, type AppConfig } from './config.js';
 import { buildScopeGuardBlock } from './guardrail.js';
-import type { DataSource, MemoryRecord, PersonaConfig, RetrievedMemory } from './types.js';
+import type {
+  DataSource,
+  MemoryRecord,
+  PersonaConfig,
+  PersonaModeConfig,
+  PersonaModeOption,
+  RetrievedMemory,
+} from './types.js';
 
 interface IndexedMemory {
   record: MemoryRecord;
@@ -122,6 +129,28 @@ function formatStyles(styles: MemoryRecord[], name: string): string {
   return styles
     .map((s, i) => `示例${i + 1}：\n对方：${s.userPrompt || ''}\n${name}：${s.assistantReply || ''}`)
     .join('\n\n');
+}
+
+function selectModeStyles<T extends { item: IndexedMemory }>(
+  styleEntries: T[],
+  modeId: string | undefined,
+  maxStyles: number
+): T[] {
+  if (!modeId) return styleEntries.slice(0, maxStyles);
+  const modeMatched = styleEntries.filter((s) => s.item.record.mode === modeId);
+  if (modeMatched.length > 0) return modeMatched.slice(0, maxStyles);
+  const shared = styleEntries.filter((s) => !s.item.record.mode);
+  return (shared.length > 0 ? shared : styleEntries).slice(0, maxStyles);
+}
+
+function buildModeHeader(mode: PersonaModeConfig | null): string {
+  if (!mode) return '';
+  const desc = mode.description ? `（${mode.description}）` : '';
+  const phrases =
+    mode.catchphrases && mode.catchphrases.length > 0
+      ? `\n该模式常用口癖参考：${mode.catchphrases.join('、')}`
+      : '';
+  return `\n\n【当前对话模式】${mode.label}模式${desc}，请严格按此模式的语气与亲疏分寸回复。${phrases}`;
 }
 
 export class KnowledgeEngine {
@@ -280,9 +309,33 @@ export class KnowledgeEngine {
     return combineScores(lexical, vectorScore);
   }
 
+  public getModes(): { defaultMode: string; modes: PersonaModeOption[] } {
+    const rawModes = Array.isArray(this.persona.modes) ? this.persona.modes : [];
+    const modes: PersonaModeOption[] = rawModes.map((m) => ({
+      id: m.id,
+      label: m.label,
+      ...(m.description ? { description: m.description } : {}),
+    }));
+    const defaultMode =
+      this.persona.defaultMode && modes.some((m) => m.id === this.persona.defaultMode)
+        ? this.persona.defaultMode
+        : (modes[0]?.id ?? '');
+    return { defaultMode, modes };
+  }
+
+  public resolveMode(requested?: string): PersonaModeConfig | null {
+    const rawModes = Array.isArray(this.persona.modes) ? this.persona.modes : [];
+    if (rawModes.length === 0) return null;
+    if (requested) {
+      const exact = rawModes.find((m) => m.id === requested);
+      if (exact) return exact;
+    }
+    return rawModes.find((m) => m.id === this.persona.defaultMode) ?? rawModes[0];
+  }
+
   public async retrieve(
     query: string,
-    options?: { maxFacts?: number; maxStyles?: number }
+    options?: { maxFacts?: number; maxStyles?: number; mode?: string }
   ): Promise<{
     facts: MemoryRecord[];
     styles: MemoryRecord[];
@@ -292,13 +345,15 @@ export class KnowledgeEngine {
     const started = performance.now();
     const queryTokens = tokenize(query);
     const queryEmbedding = await this.fetchQueryEmbedding(query);
+    const resolvedMode = this.resolveMode(options?.mode);
 
     const scored = this.indexed
       .map((item) => ({ item, score: this.scoreItem(queryTokens, queryEmbedding, item) }))
       .sort((a, b) => b.score - a.score);
 
     const facts = scored.filter((s) => s.item.record.type === 'fact').slice(0, options?.maxFacts ?? 4);
-    const styles = scored.filter((s) => s.item.record.type === 'style').slice(0, options?.maxStyles ?? 3);
+    const allStyles = scored.filter((s) => s.item.record.type === 'style');
+    const styles = selectModeStyles(allStyles, resolvedMode?.id, options?.maxStyles ?? 3);
 
     const hits: RetrievedMemory[] = [...facts, ...styles]
       .filter((entry) => entry.score > 0.04)
@@ -320,9 +375,15 @@ export class KnowledgeEngine {
     };
   }
 
-  public buildSystemPrompt(facts: MemoryRecord[], styles: MemoryRecord[]): string {
+  public buildSystemPrompt(
+    facts: MemoryRecord[],
+    styles: MemoryRecord[],
+    modeId?: string
+  ): string {
     const p = this.persona;
-    const voiceStyleBullets = p.voiceStyle.map((line, i) => `${i + 1}. ${line}`).join('\n');
+    const activeMode = this.resolveMode(modeId);
+    const combinedStyle = [...p.voiceStyle, ...(activeMode?.voiceStyle ?? [])];
+    const voiceStyleBullets = combinedStyle.map((line, i) => `${i + 1}. ${line}`).join('\n');
     const basePrompt = p.systemPromptTemplate
       .replaceAll('{{name}}', p.name)
       .replaceAll('{{domain}}', this.domain)
@@ -330,6 +391,6 @@ export class KnowledgeEngine {
       .replaceAll('{{voiceStyleBullets}}', voiceStyleBullets)
       .replaceAll('{{factMemories}}', formatFacts(facts))
       .replaceAll('{{styleExamples}}', formatStyles(styles, p.name));
-    return `${basePrompt}\n\n${buildScopeGuardBlock(p.name)}`;
+    return `${basePrompt}${buildModeHeader(activeMode)}\n\n${buildScopeGuardBlock(p.name)}`;
   }
 }

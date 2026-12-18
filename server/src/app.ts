@@ -29,7 +29,7 @@ export interface AppDeps {
 }
 
 export type ChatParseResult =
-  | { ok: true; message: string; history: ChatMessage[] }
+  | { ok: true; message: string; history: ChatMessage[]; mode?: string }
   | { ok: false; error: string };
 
 function isChatMessage(item: unknown): item is ChatMessage {
@@ -58,10 +58,12 @@ export function parseChatRequest(
   if (message.length > maxMessageChars) {
     return { ok: false, error: `单条消息请控制在 ${maxMessageChars} 字以内` };
   }
+  const rawMode = typeof record.mode === 'string' ? record.mode.trim().slice(0, 32) : '';
   return {
     ok: true,
     message,
     history: sanitizeHistory(record.history, maxHistoryMessages, maxMessageChars * 2),
+    ...(rawMode ? { mode: rawMode } : {}),
   };
 }
 
@@ -96,13 +98,18 @@ async function runChatStream(
   deps: AppDeps,
   message: string,
   history: ChatMessage[],
+  mode: string | undefined,
   signal: AbortSignal
-): Promise<{ hitCount: number; topTopics: string[]; retrievalMs: number }> {
-  const { facts, styles, hits, retrievalMs } = await deps.knowledge.retrieve(message);
-  const systemPrompt = deps.knowledge.buildSystemPrompt(facts, styles);
+): Promise<{ hitCount: number; topTopics: string[]; retrievalMs: number; mode?: string }> {
+  const activeMode = deps.knowledge.resolveMode(mode);
+  const { facts, styles, hits, retrievalMs } = await deps.knowledge.retrieve(message, {
+    mode: activeMode?.id,
+  });
+  const systemPrompt = deps.knowledge.buildSystemPrompt(facts, styles, activeMode?.id);
 
   writeSseEvent(res, 'meta', {
     mode: deps.config.llm.apiKey ? 'live' : 'demo',
+    personaMode: activeMode?.id,
     model: deps.config.llm.model,
     retrievalMs,
     memories: hits,
@@ -127,6 +134,7 @@ async function runChatStream(
     hitCount: hits.length,
     topTopics: hits.map((h) => h.topic).slice(0, 3),
     retrievalMs,
+    mode: activeMode?.id,
   };
 }
 
@@ -158,7 +166,14 @@ async function handleChatStream(req: Request, res: Response, deps: AppDeps): Pro
   const clientIp = extractClientIp(req);
 
   try {
-    const metrics = await runChatStream(res, deps, parsed.message, parsed.history, controller.signal);
+    const metrics = await runChatStream(
+      res,
+      deps,
+      parsed.message,
+      parsed.history,
+      parsed.mode,
+      controller.signal
+    );
     deps.analytics?.recordChat({
       clientIp,
       question: parsed.message,
@@ -171,6 +186,7 @@ async function handleChatStream(req: Request, res: Response, deps: AppDeps): Pro
       writeSseEvent(res, 'error', { message: toErrorMessage(err) });
       deps.analytics?.recordChat({
         clientIp,
+        mode: parsed.mode,
         question: parsed.message,
         hitCount: 0,
         topTopics: [],
@@ -254,10 +270,13 @@ export function createApp(deps: AppDeps): express.Express {
     if (req.query.track !== '0') {
       deps.analytics?.recordVisit(extractClientIp(req));
     }
+    const { defaultMode, modes } = deps.knowledge.getModes();
     res.json({
       profile: deps.profile,
       runtime: buildRuntimeStatus(deps),
       stats: deps.analytics?.getPublicStats() ?? null,
+      modes,
+      defaultMode,
     });
   });
 

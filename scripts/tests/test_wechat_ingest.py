@@ -22,8 +22,10 @@ def create_mock_wechat_db(db_path: Path) -> None:
         );
         INSERT INTO contacts VALUES ('u_alice', '张小明', 'Alice', '张小明', '', 'person');
         INSERT INTO contacts VALUES ('u_bob', 'Bob', 'Bob', '', '', 'person');
+        INSERT INTO contacts VALUES ('u_bob2', 'Bob哥哥', 'Bob哥哥', '', '', 'person');
         INSERT INTO chats VALUES ('u_alice', '张小明', 'person', 8, 1000, 2000, '');
         INSERT INTO chats VALUES ('u_bob', 'Bob', 'person', 4, 1000, 2000, '');
+        INSERT INTO chats VALUES ('u_bob2', 'Bob哥哥', 'person', 2, 1000, 2000, '');
         INSERT INTO chats VALUES ('g_room@chatroom', '技术交流群', 'group', 2, 1000, 2000, '');
 
         -- Valid private 1-on-1 Q&A with burst merge
@@ -64,7 +66,7 @@ class WeChatIngestTests(unittest.TestCase):
             create_mock_wechat_db(db_path)
 
             chats_msgs, contact_names = wi.load_sqlite_chats(db_path, only_private=True)
-            self.assertEqual(set(chats_msgs.keys()), {"u_alice", "u_bob"})
+            self.assertEqual(set(chats_msgs.keys()), {"u_alice", "u_bob", "u_bob2"})
             self.assertIn("张小明", contact_names)
 
             records, report = wi.extract_private_qa_records(
@@ -141,6 +143,51 @@ class WeChatIngestTests(unittest.TestCase):
             ]
             ids = [r["id"] for r in merged_lines]
             self.assertEqual(ids, ["qm-fact-01", "wx-style-aaa111"])
+
+    def test_multi_mode_routing_exact_match_and_per_mode_staging_merge(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db_path = root / "wechat.db"
+            create_mock_wechat_db(db_path)
+
+            chats_msgs, chat_names, contact_names = wi.load_sqlite_chats_with_names(
+                db_path, only_private=True
+            )
+            grouped = wi.partition_chats_by_mode(
+                chats_msgs,
+                chat_names,
+                mode_specs={"friend": ["Bob"]},
+                default_mode="work",
+            )
+            self.assertEqual(set(grouped["friend"].keys()), {"u_bob"})
+            self.assertIn("u_bob2", grouped["work"])
+            self.assertIn("u_alice", grouped["work"])
+
+            stage_dir = root / "stage_modes"
+            all_records, mode_reports = wi.extract_multi_mode_records(
+                grouped,
+                extra_redact_words=[],
+                blocked_names=contact_names,
+                max_per_mode=20,
+                max_per_chat=5,
+            )
+            self.assertEqual(set(mode_reports.keys()), {"work", "friend"})
+            modes_found = {r["mode"] for r in all_records}
+            self.assertEqual(modes_found, {"work", "friend"})
+
+            wi.write_multi_mode_staging(stage_dir, all_records, mode_reports, export_sft=True)
+            self.assertTrue((stage_dir / "review_work.md").exists())
+            self.assertTrue((stage_dir / "review_friend.md").exists())
+            self.assertTrue((stage_dir / "mode_reports.json").exists())
+            self.assertTrue((stage_dir / "sft_friend.jsonl").exists())
+
+            # Deleting all entries from review_work.md leaves only friend entries on merge
+            (stage_dir / "review_work.md").write_text("# empty\n", encoding="utf-8")
+            memories_path = root / "memories.jsonl"
+            summary = wi.merge_staging_dir(stage_dir, memories_path)
+            self.assertEqual(summary["mergedWechat"], 1)
+            merged = [json.loads(line) for line in memories_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(merged[0]["mode"], "friend")
 
 
 if __name__ == "__main__":
