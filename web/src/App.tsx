@@ -134,7 +134,7 @@ export function App() {
 
       const historyPayload = messages
         .filter((m) => !m.error && m.content.trim().length > 0)
-        .slice(-6)
+        .slice(-10)
         .map((m) => ({ role: m.role, content: m.content }));
 
       const userMsg: UIMessage = {

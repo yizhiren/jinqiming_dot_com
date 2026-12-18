@@ -135,7 +135,7 @@ export function loadAppConfig(
     },
     chat: {
       maxMessageChars: parsePositiveInt(env.CHAT_MAX_MESSAGE_CHARS, 500),
-      maxHistoryMessages: parsePositiveInt(env.CHAT_MAX_HISTORY_MESSAGES, 6),
+      maxHistoryMessages: parsePositiveInt(env.CHAT_MAX_HISTORY_MESSAGES, 10),
     },
     factSites: loadFactSitesConfig(env),
   };

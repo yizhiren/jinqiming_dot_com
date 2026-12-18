@@ -57,8 +57,8 @@ flowchart TB
 | 目录 / 文件 | 归属 | 职责 | 改动后生效方式 |
 | :--- | :--- | :--- | :--- |
 | `web/src/` | 通用框架（入 Git） | 极简极客 UI：身份外链侧栏、流式对话舞台、`⌘K` 命令面板 | `docker compose up -d --build` |
-| `server/src/app.ts` | 通用框架（入 Git） | HTTP 入口、请求校验、防刷拦截、SSE 流输出、HTML 元信息注入 | `docker compose up -d --build` |
-| `server/src/guardrail.ts` | 通用框架（入 Git） | 零 Token 越狱/代写/翻译前置拦截 + 系统提示词职责边界硬规则 | `docker compose up -d --build` |
+| `server/src/app.ts` | 通用框架（入 Git） | HTTP 入口、请求校验、SSE 流输出、HTML 元信息注入 | `docker compose up -d --build` |
+| `server/src/guardrail.ts` | 通用框架（入 Git） | 系统提示词不可覆盖的职责边界与反越狱硬规则 | `docker compose up -d --build` |
 | `server/src/rateLimit.ts` | 通用框架（入 Git） | 滑动窗口突发限流 + 单 IP 每日配额 + 全站每日总配额 | `docker compose up -d --build` |
 | `server/src/config.ts` | 通用框架（入 Git） | 环境变量解析、`instance/` 优先于 `templates/` 的文件解析 | `docker compose up -d --build` |
 | `server/src/rag.ts` | 通用框架（入 Git） | 内存倒排索引（BM25）、余弦混合检索、System Prompt 组装 | `docker compose up -d --build` |
@@ -111,19 +111,18 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     participant U as 访客浏览器
-    participant S as Express + Guardrail + KnowledgeEngine (本机)
+    participant S as Express + RateLimit + KnowledgeEngine (本机)
     participant E as 云端 Embedding API (text-embedding-v4)
     participant L as 云端 LLM API (OpenAI Compatible)
 
-    U->>S: POST /api/chat { message, history(最近6条) }
-    Note over S: 1. 限流(突发+单IP/全站日配额) & 长度裁剪(<=500字)
-    Note over S: 2. 零 Token 前置护栏 (Guardrail)<br/>拦截越狱指令 / 算法代写 / 批量翻译 -> 直接拒答(0消耗)
-    S->>E: 3. 放行后将提问 message 编码为 query 向量
+    U->>S: POST /api/chat { message, history(最近10条) }
+    Note over S: 1. 突发限流 + 单IP/全站每日硬配额 & 长度裁剪(<=500字)
+    S->>E: 2. 将当前提问 message 编码为 query 向量
     E-->>S: 返回浮点数向量 (失败时自动退化为纯 BM25)
-    Note over S: 4. 本机内存双路融合打分 (<1ms)<br/>总分 = 0.68 × 余弦相似度 + 0.32 × BM25<br/>取 Top-4 fact + Top-3 style
-    Note over S: 5. 组装消息并追加绝对职责边界 (保留原提问)<br/>[system(人设+记忆+职责红线), ...history, user(原提问)]
+    Note over S: 3. 本机内存双路融合打分 (<1ms)<br/>总分 = 0.68 × 余弦相似度 + 0.32 × BM25<br/>取 Top-4 fact + Top-3 style
+    Note over S: 4. 组装消息并强制追加职责红线 (保留原提问)<br/>[system(人设+记忆+绝对职责边界), ...history, user(原提问)]
     S-->>U: SSE event: meta (下发 memory_hit 溯源与耗时)
-    S->>L: 6. 流式调用 /chat/completions (max_tokens<=380)
+    S->>L: 5. 流式调用 /chat/completions (max_tokens<=380)
     loop 逐片流式返回
         L-->>S: delta 文本增量
         S-->>U: SSE event: delta (打字机实时渲染)
@@ -132,10 +131,10 @@ sequenceDiagram
 ```
 
 **四条核心设计不变量**：
-- **纵深防越狱与防刷 Token**：第一层靠本机正则前置拦截（零 Token 消耗拒答越狱与代写/翻译滥用），第二层靠单条 ≤ 500 字 / 历史 ≤ 6 条 / 输出 ≤ 380 Token / 单 IP 与全站每日配额硬封顶，第三层在代码内强制向每轮 System Prompt 注入不可覆盖的职责红线。
+- **防越狱与防刷 Token 治本设计**：开源框架不依赖易被绕过的正则黑名单；费用上限由服务端硬边界兜底（突发限流 + 单 IP 每日 60 次 + 全站每日 500 次 + 输入 ≤ 500 字 + 输出 ≤ 380 Token），对话职责由强制注入每轮 System Prompt 的不可覆盖边界规则做语义把控。
 - **职责分工**：语义向量空间由云端 Embedding 模型决定（解决“零拷贝”与“进程间共享内存”等换词语义召回）；余弦相似度计算、BM25 融合打分与排序全在本机内存完成。
 - **原提问不改写**：RAG 捞出的 `fact` 与 `style` 仅注入 `system` 提示词；访客原句作为 `user` 消息原样送入大模型。
-- **多轮上下文与每轮重算**：前端携带当前会话最近 6 条历史维持多轮语境；`system` 提示词每轮以最新提问重算 RAG，避免旧话题残留与 Token 膨胀。
+- **多轮上下文与每轮重算**：前端携带当前会话最近 10 条历史维持多轮语境；`system` 提示词每轮以最新提问重算 RAG，避免旧话题残留与 Token 膨胀。
 
 ### 3. 实例数据模型（`instance/`）
 

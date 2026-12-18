@@ -195,7 +195,7 @@ export function buildEnvContent(answers: InitAnswers): string {
     '',
     '# Chat input & context limits (anti token-burn)',
     'CHAT_MAX_MESSAGE_CHARS=500',
-    'CHAT_MAX_HISTORY_MESSAGES=6',
+    'CHAT_MAX_HISTORY_MESSAGES=10',
     '',
     '# Instance config & memory directories',
     'INSTANCE_DIR=./instance',

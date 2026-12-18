@@ -196,7 +196,7 @@ describe('loadAppConfig', () => {
     expect(cfg.llm.temperature).toBe(0.72);
     expect(cfg.llm.maxTokens).toBe(380);
     expect(cfg.llm.apiKey).toBe('');
-    expect(cfg.chat).toEqual({ maxMessageChars: 500, maxHistoryMessages: 6 });
+    expect(cfg.chat).toEqual({ maxMessageChars: 500, maxHistoryMessages: 10 });
     expect(cfg.rateLimit).toEqual({
       windowMs: 60000,
       maxRequests: 12,

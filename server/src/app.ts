@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import type { AppConfig } from './config.js';
-import { evaluateGuardrail } from './guardrail.js';
 import { renderIndexHtml } from './html.js';
 import { streamChatReply } from './llm.js';
 import type { KnowledgeEngine } from './rag.js';
@@ -40,7 +39,7 @@ function sanitizeHistory(raw: unknown, maxMessages: number, maxChars: number): C
 export function parseChatRequest(
   body: unknown,
   maxMessageChars = 500,
-  maxHistoryMessages = 6
+  maxHistoryMessages = 10
 ): ChatParseResult {
   const record = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const message = typeof record.message === 'string' ? record.message.trim() : '';
@@ -125,19 +124,6 @@ function bindAbortOnClose(res: Response, controller: AbortController): void {
   });
 }
 
-function sendGuardedReply(res: Response, deps: AppDeps, reason: string, reply: string): void {
-  writeSseEvent(res, 'meta', {
-    mode: deps.config.llm.apiKey ? 'live' : 'demo',
-    model: deps.config.llm.model,
-    retrievalMs: 0,
-    guarded: true,
-    reason,
-    memories: [],
-  });
-  writeSseEvent(res, 'delta', { text: reply });
-  writeSseEvent(res, 'done', { ok: true });
-}
-
 async function handleChatStream(req: Request, res: Response, deps: AppDeps): Promise<void> {
   const parsed = parseChatRequest(
     req.body,
@@ -150,13 +136,6 @@ async function handleChatStream(req: Request, res: Response, deps: AppDeps): Pro
   }
 
   initSseHeaders(res);
-  const decision = evaluateGuardrail(parsed.message, deps.profile.identity.name);
-  if (!decision.allowed) {
-    sendGuardedReply(res, deps, decision.reason, decision.reply);
-    if (!res.writableEnded) res.end();
-    return;
-  }
-
   const controller = new AbortController();
   bindAbortOnClose(res, controller);
 
