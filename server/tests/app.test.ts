@@ -117,6 +117,7 @@ describe('HTTP API behavior', () => {
       body: JSON.stringify({ message: '聊聊框架说明' }),
     }).then((r) => r.text());
     expect(sseText).toContain('event: meta');
+    expect(sseText).not.toContain('"preview"');
     expect(sseText).toContain('event: delta');
     expect(sseText).toContain('event: done');
   });

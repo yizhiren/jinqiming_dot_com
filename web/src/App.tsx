@@ -51,7 +51,6 @@ export function App() {
   const [activeMode, setActiveMode] = useState<string>('');
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [showMemoryTrace, setShowMemoryTrace] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('digital_twin_theme');
@@ -324,8 +323,6 @@ export function App() {
           onSelectMode={setActiveMode}
           messages={messages}
           isStreaming={isStreaming}
-          showMemoryTrace={showMemoryTrace}
-          onToggleMemoryTrace={() => setShowMemoryTrace((v) => !v)}
           onSendMessage={handleSendMessage}
           onStopStreaming={handleStopStreaming}
           onClearChat={handleClearChat}
@@ -340,7 +337,6 @@ export function App() {
         profile={profile}
         theme={theme}
         onToggleTheme={handleToggleTheme}
-        onToggleMemoryTrace={() => setShowMemoryTrace((v) => !v)}
         onClearChat={handleClearChat}
         onAskPrompt={handleSendMessage}
       />

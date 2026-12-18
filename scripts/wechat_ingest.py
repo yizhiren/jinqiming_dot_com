@@ -55,11 +55,11 @@ PII_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 # Private-life, financial, medical, address, and confidential work topics excluded from public twin
 SENSITIVE_PRIVATE_RE = re.compile(
-    r"(转账|红包|打款|付款|收款|支付宝|微信支付|银行卡|工资|薪资|年终奖|房贷|车贷|借钱|欠款|报销|发票|账单|余额|"
+    r"(转账|红包|打款|付款|收款|支付宝|微信支付|银行卡|工资|薪资|年终奖|房贷|车贷|月供|首付|还贷|凑齐|\d+万|借钱|欠款|报销|发票|账单|余额|"
     r"身份证|户口|社保|公积金|密码|验证码|银行账号|开户行|税号|"
-    r"门牌|几楼|单元|收货地址|车牌|航班号|酒店房间|体检报告|病历|确诊|挂号|医保|吃药|手术|"
-    r"离婚|分手|彩礼|嫁妆|吵架|我妈|我爸|老婆|老公|媳妇|儿子|女儿|婆婆|丈母娘|亲戚|"
-    r"机密|保密协议|堡垒机|内网密码|离职补偿|裁员|绩效打分|背调|工资条|"
+    r"门牌|几楼|单元|收货地址|车牌|航班号|酒店房间|体检|病历|确诊|挂号|医保|吃药|药丸|药水|激素|磁共振|心脏|发烧|住院|医院|蛇医|核酸|手术|"
+    r"离婚|分手|彩礼|嫁妆|吵架|pua|备胎|我妈|我爸|妈妈|爸爸|老婆|老公|媳妇|儿子|女儿|婆婆|丈母娘|外婆|外公|爷爷|奶奶|亲戚|"
+    r"机密|保密协议|堡垒机|内网密码|离职补偿|裁员|绩效打分|背调|工资条|视频面试|"
     r"\[KEY\]|\[ID_CARD\]|\[CARD\]|\[PHONE\]|\[EMAIL\]|\[PRIVATE_URL\]|\[REDACTED\])",
     re.IGNORECASE,
 )
@@ -71,9 +71,7 @@ DEICTIC_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 
-NOISE_EXACT = {
-    "嗯", "嗯嗯", "哦", "哦哦", "好", "好的", "好滴", "好哒", "收到", "ok", "OK",
-    "行", "可以", "没问题", "谢谢", "哈哈", "哈哈哈", "哈哈哈哈", "666", "1",
+PLACEHOLDER_EXACT = {
     "[图片]", "[动画表情]", "[表情]", "[语音]", "[视频]", "[文件]", "[链接]", "[位置]", "[名片]",
 }
 
@@ -116,7 +114,7 @@ def sanitize_text(text: str, extra_words: list[str]) -> str:
 
 
 def is_noise(text: str) -> bool:
-    if not text or len(text) < 2 or text in NOISE_EXACT:
+    if not text or text in PLACEHOLDER_EXACT:
         return True
     if XML_OR_SYSTEM_RE.match(text):
         return True
@@ -309,14 +307,14 @@ def score_qa_pair(prompt: str, reply: str, topic: str) -> float:
     if QUESTION_CUE_RE.search(prompt):
         score += 3.0
     if OPINION_CUE_RE.search(reply):
-        score += 2.5
+        score += 2.0
     if topic != "日常思考":
-        score += 2.0
-    if 24 <= len(reply) <= 180:
-        score += 2.0
-    elif 14 <= len(reply) <= 240:
-        score += 1.0
-    if 8 <= len(prompt) <= 120:
+        score += 1.5
+    if 6 <= len(prompt) <= 80:
+        score += 1.5
+    if 1 <= len(reply) <= 22:
+        score += 1.5
+    elif len(reply) <= 60:
         score += 1.0
     return score
 
@@ -398,10 +396,10 @@ def _collect_chat_candidates(
             continue
         reply = turn["content"]
         self_utterances.append(reply)
-        if not (12 <= len(reply) <= 260) or i == 0:
+        if not (1 <= len(reply) <= 120) or i == 0:
             continue
         prev = turns[i - 1]
-        if prev["is_self"] or not (6 <= len(prev["content"]) <= 180):
+        if prev["is_self"] or not (5 <= len(prev["content"]) <= 120):
             continue
         if prev["ts"] is not None and turn["ts"] is not None and not (0 <= turn["ts"] - prev["ts"] <= 300):
             continue
@@ -427,21 +425,58 @@ def _collect_chat_candidates(
     return filtered
 
 
+def _length_bucket(reply: str) -> str:
+    n = len(reply)
+    if n <= 6:
+        return "ultra_short"
+    if n <= 22:
+        return "short"
+    return "medium"
+
+
 def _select_diverse_top(
     scored_candidates: list[tuple[float, str, dict[str, Any]]],
     max_records: int,
     max_per_chat: int,
 ) -> list[dict[str, Any]]:
-    scored_candidates.sort(key=lambda item: (-item[0], -len(item[2]["assistantReply"])))
+    scored_candidates.sort(key=lambda item: (-item[0], len(item[2]["assistantReply"])))
+    bucket_quotas = {
+        "ultra_short": int(max_records * 0.35),
+        "short": int(max_records * 0.45),
+        "medium": max_records - int(max_records * 0.35) - int(max_records * 0.45),
+    }
     per_chat_count: Counter[str] = Counter()
+    per_reply_count: Counter[str] = Counter()
+    bucket_count: Counter[str] = Counter()
     selected: list[dict[str, Any]] = []
-    for _score, chat_id, rec in scored_candidates:
-        if per_chat_count[chat_id] >= max_per_chat:
+    overflow: list[tuple[float, str, dict[str, Any]]] = []
+    max_same_reply = max(4, max_records // 25)
+
+    for item in scored_candidates:
+        _score, chat_id, rec = item
+        reply = rec["assistantReply"]
+        bucket = _length_bucket(reply)
+        if per_chat_count[chat_id] >= max_per_chat or per_reply_count[reply] >= max_same_reply:
             continue
-        per_chat_count[chat_id] += 1
-        selected.append(rec)
+        if bucket_count[bucket] < bucket_quotas[bucket]:
+            per_chat_count[chat_id] += 1
+            per_reply_count[reply] += 1
+            bucket_count[bucket] += 1
+            selected.append(rec)
+            if len(selected) >= max_records:
+                return selected
+        else:
+            overflow.append(item)
+
+    for _score, chat_id, rec in overflow:
         if len(selected) >= max_records:
             break
+        reply = rec["assistantReply"]
+        if per_chat_count[chat_id] >= max_per_chat or per_reply_count[reply] >= max_same_reply:
+            continue
+        per_chat_count[chat_id] += 1
+        per_reply_count[reply] += 1
+        selected.append(rec)
     return selected
 
 

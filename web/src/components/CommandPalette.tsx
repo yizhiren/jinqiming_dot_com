@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
-  Eye,
   MessageSquare,
   Moon,
   RotateCcw,
@@ -16,7 +15,6 @@ interface CommandPaletteProps {
   profile: ProfileConfig;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
-  onToggleMemoryTrace: () => void;
   onClearChat: () => void;
   onAskPrompt: (prompt: string) => void;
 }
@@ -36,7 +34,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   profile,
   theme,
   onToggleTheme,
-  onToggleMemoryTrace,
   onClearChat,
   onAskPrompt,
 }) => {
@@ -73,14 +70,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: onClearChat,
       },
       {
-        id: 'action-trace',
-        group: '操作',
-        label: '切换记忆溯源显示',
-        hint: 'trace',
-        icon: <Eye className="h-4 w-4" />,
-        run: onToggleMemoryTrace,
-      },
-      {
         id: 'action-theme',
         group: '操作',
         label: theme === 'dark' ? '切换为浅色主题' : '切换为深色主题',
@@ -91,7 +80,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     ];
 
     return [...linkItems, ...promptItems, ...actionItems];
-  }, [profile, theme, onAskPrompt, onClearChat, onToggleMemoryTrace, onToggleTheme]);
+  }, [profile, theme, onAskPrompt, onClearChat, onToggleTheme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

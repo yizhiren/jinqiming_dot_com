@@ -112,7 +112,6 @@ async function runChatStream(
     personaMode: activeMode?.id,
     model: deps.config.llm.model,
     retrievalMs,
-    memories: hits,
   });
 
   await streamChatReply({

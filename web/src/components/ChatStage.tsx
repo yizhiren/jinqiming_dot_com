@@ -1,11 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
-  ChevronDown,
-  ChevronRight,
   CornerDownLeft,
-  Eye,
-  EyeOff,
   RotateCcw,
   Sparkles,
   Square,
@@ -21,78 +17,9 @@ interface ChatStageProps {
   onSelectMode: (modeId: string) => void;
   messages: UIMessage[];
   isStreaming: boolean;
-  showMemoryTrace: boolean;
-  onToggleMemoryTrace: () => void;
   onSendMessage: (text: string) => void;
   onStopStreaming: () => void;
   onClearChat: () => void;
-}
-
-function MemoryTracePill({
-  meta,
-}: {
-  meta: NonNullable<UIMessage['meta']>;
-}) {
-  const [open, setOpen] = useState(false);
-
-  if (!meta.memories || meta.memories.length === 0) return null;
-
-  return (
-    <div className="mt-2">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="font-mono-geek inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] transition-colors cursor-pointer"
-        style={{
-          backgroundColor: 'var(--bg-elevated)',
-          border: '1px solid var(--border-subtle)',
-          color: 'var(--text-muted)',
-        }}
-      >
-        {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-        <span>
-          memory_hit[{meta.memories.length}] · {meta.retrievalMs}ms
-        </span>
-      </button>
-
-      {open && (
-        <div
-          className="mt-1.5 space-y-1.5 rounded-lg p-2.5 text-[12px]"
-          style={{
-            backgroundColor: 'var(--bg-code)',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
-          {meta.memories.map((mem) => (
-            <div key={mem.id} className="flex flex-col gap-0.5">
-              <div className="font-mono-geek flex items-center gap-2 text-[11px]">
-                <span
-                  className="rounded px-1 py-0.5 uppercase"
-                  style={{
-                    backgroundColor:
-                      mem.type === 'fact' ? 'var(--accent-dim)' : 'var(--amber-dim)',
-                    color: mem.type === 'fact' ? 'var(--accent)' : 'var(--amber)',
-                  }}
-                >
-                  {mem.type}
-                </span>
-                <span style={{ color: 'var(--text-primary)' }}>{mem.topic}</span>
-                <span className="ml-auto" style={{ color: 'var(--text-muted)' }}>
-                  score {mem.score.toFixed(2)}
-                </span>
-              </div>
-              <p
-                className="m-0 text-[11.5px] leading-snug"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                {mem.preview}
-              </p>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export const ChatStage: React.FC<ChatStageProps> = ({
@@ -103,8 +30,6 @@ export const ChatStage: React.FC<ChatStageProps> = ({
   onSelectMode,
   messages,
   isStreaming,
-  showMemoryTrace,
-  onToggleMemoryTrace,
   onSendMessage,
   onStopStreaming,
   onClearChat,
@@ -202,21 +127,6 @@ export const ChatStage: React.FC<ChatStageProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onToggleMemoryTrace}
-            className="font-mono-geek inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] transition-colors cursor-pointer"
-            style={{
-              backgroundColor: showMemoryTrace ? 'var(--accent-dim)' : 'transparent',
-              border: `1px solid ${showMemoryTrace ? 'var(--accent-border)' : 'var(--border-subtle)'}`,
-              color: showMemoryTrace ? 'var(--accent)' : 'var(--text-muted)',
-            }}
-            title="显示或隐藏每次回复命中的记忆片段"
-          >
-            {showMemoryTrace ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">记忆溯源</span>
-          </button>
-
           {messages.length > 0 && (
             <button
               type="button"
@@ -381,10 +291,6 @@ export const ChatStage: React.FC<ChatStageProps> = ({
                     >
                       <MessageContent content={msg.content} streaming={msg.streaming} />
                     </div>
-
-                    {!isUser && showMemoryTrace && msg.meta && (
-                      <MemoryTracePill meta={msg.meta} />
-                    )}
                   </div>
                 </div>
               );

@@ -47,7 +47,11 @@ def create_mock_wechat_db(db_path: Path) -> None:
         -- Valid private Q&A in another chat
         INSERT INTO messages(chat,local_id,ts,sender,sender_name,direction,raw_type,type,text) VALUES
           ('u_bob', 8, 2000, 'u_bob', 'Bob', 'in', 1, '文本', 'AI Agent 落地怎么避免模型乱来？'),
-          ('u_bob', 9, 2030, 'self_id', '我', 'out', 1, '文本', '核心是把状态机和接口边界写死，让确定性代码兜底，别把流程控制全扔给大模型玄学发挥。');
+          ('u_bob', 9, 2030, 'self_id', '我', 'out', 1, '文本', '核心是把状态机和接口边界写死，让确定性代码兜底，别把流程控制全扔给大模型玄学发挥。'),
+          ('u_bob', 12, 2400, 'u_bob', 'Bob', 'in', 1, '文本', '我下午打算去趟书店逛逛'),
+          ('u_bob', 13, 2420, 'self_id', '我', 'out', 1, '文本', '哦'),
+          ('u_bob', 14, 2800, 'u_bob', 'Bob', 'in', 1, '文本', '最近月供压力太大了还要做磁共振'),
+          ('u_bob', 15, 2820, 'self_id', '我', 'out', 1, '文本', '月供可以少还一点先去医院看看');
 
         -- Group chat message (must be excluded when only_private=True)
         INSERT INTO messages(chat,local_id,ts,sender,sender_name,direction,raw_type,type,text) VALUES
@@ -76,14 +80,15 @@ class WeChatIngestTests(unittest.TestCase):
                 max_records=20,
                 max_per_chat=5,
             )
-            self.assertEqual(len(records), 2)
+            self.assertEqual(len(records), 3)
             prompts = [r["userPrompt"] for r in records]
             replies = [r["assistantReply"] for r in records]
             self.assertTrue(any("微服务架构" in p for p in prompts))
             self.assertTrue(any("AI Agent" in p for p in prompts))
-            self.assertTrue(all("转账" not in r and "张小明" not in r for r in replies))
+            self.assertIn("哦", replies)
+            self.assertTrue(all("转账" not in r and "张小明" not in r and "月供" not in r for r in replies))
             self.assertTrue(all("群里回复" not in r for r in replies))
-            self.assertGreaterEqual(report["totalSelfTurns"], 2)
+            self.assertGreaterEqual(report["totalSelfTurns"], 3)
 
     def test_staging_review_and_safe_merge_preserves_handwritten_memories(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -186,9 +191,9 @@ class WeChatIngestTests(unittest.TestCase):
             (stage_dir / "review_work.md").write_text("# empty\n", encoding="utf-8")
             memories_path = root / "memories.jsonl"
             summary = wi.merge_staging_dir(stage_dir, memories_path)
-            self.assertEqual(summary["mergedWechat"], 1)
+            self.assertEqual(summary["mergedWechat"], 2)
             merged = [json.loads(line) for line in memories_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertEqual(merged[0]["mode"], "friend")
+            self.assertTrue(all(r["mode"] == "friend" for r in merged))
 
 
 if __name__ == "__main__":
