@@ -8,6 +8,7 @@ import {
   readSiteFactsCache,
   recordsFromFeedXml,
   recordsFromHtmlPage,
+  recordsFromLlmsTxt,
   recordsFromSearchJson,
   startSiteFactSync,
   stripHtml,
@@ -103,7 +104,137 @@ describe('recordsFromFeedXml and recordsFromHtmlPage', () => {
   });
 });
 
+describe('recordsFromLlmsTxt', () => {
+  it('splits markdown sections, skips preamble/short stubs, and keeps exact 30-char boundary', () => {
+    const exactBoundary = '123456789012345678901234567890';
+    const md = `这是一段出现在首个标题之前的超长前言介绍，应该因为没有标题而被跳过。
+
+# Product Overview
+这是一个面向创作者的 AI 影片工作流产品，提供从剧本拆解到成片渲染的完整能力。
+
+## Too Short
+太短了
+
+## Boundary Section
+${exactBoundary}`;
+
+    const records = recordsFromLlmsTxt('http://app.example.com:8089', md, 10);
+    expect(records.length).toBe(2);
+    expect(records[0].id).not.toBe(records[1].id);
+    expect(records[0].topic).toBe('站点知识：Product Overview');
+    expect(records[0].content).toContain('http://app.example.com:8089');
+    expect(records[1].topic).toBe('站点知识：Boundary Section');
+    expect(records[1].content).toContain(exactBoundary);
+  });
+});
+
 describe('fetchSiteFacts and syncAllSiteFacts', () => {
+  it('prefers /facts.json on non-80 ports, keeps distinct ids, and supports wrapped payloads', async () => {
+    const wrapped = {
+      facts: [
+        {
+          title: 'App Capabilities',
+          url: '/features',
+          tags: ['AIGC'],
+          content: '支持从故事章节拆解剧本、角色三视图管理、关键帧审阅与视频合成交付。',
+        },
+        {
+          title: 'Deployment Status',
+          content: '当前处于持续建设阶段，支持通过独立测试端口对外提供公开产品事实目录。',
+        },
+        {
+          title: 'Workflow Highlights',
+          content: '全流程支持人工审核节点、模型路由切换以及可复现的分镜版本回溯能力。',
+        },
+      ],
+    };
+    const mockFetch = async (input: RequestInfo | URL) => {
+      if (String(input) === 'http://app.example.com:8089/facts.json') {
+        return new Response(JSON.stringify(wrapped), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const records = await fetchSiteFacts(
+      'http://app.example.com:8089',
+      10,
+      mockFetch as typeof fetch,
+      0
+    );
+    expect(records.length).toBe(3);
+    expect(new Set(records.map((r) => r.id)).size).toBe(3);
+    expect(records[0].topic).toBe('站点知识：App Capabilities');
+    expect(records[0].content).toContain('http://app.example.com:8089/features');
+  });
+
+  it('supports { items } JSON wrappers and falls back cleanly on invalid JSON', async () => {
+    const mockFetch = async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://items.example/facts.json') {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                title: 'Wrapped Item',
+                content: '通过 items 数组字段导出的站点公开知识摘要，用于验证多格式兼容能力。',
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://badjson.example/facts.json') {
+        return new Response('{not-valid-json', { status: 200 });
+      }
+      if (url === 'https://badjson.example/llms.txt') {
+        return new Response(
+          '# Fallback Section\n当 facts.json 格式损坏时自动降级到 llms.txt 解析公开站点事实。',
+          { status: 200 }
+        );
+      }
+      if (url === 'https://nulljson.example/facts.json') {
+        return new Response('null', { status: 200 });
+      }
+      if (url === 'https://strjson.example/facts.json') {
+        return new Response('"not-an-object"', { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const itemsRecords = await fetchSiteFacts('https://items.example', 5, mockFetch as typeof fetch, 0);
+    expect(itemsRecords.length).toBe(1);
+    expect(itemsRecords[0].topic).toBe('站点知识：Wrapped Item');
+
+    const fallbackRecords = await fetchSiteFacts(
+      'https://badjson.example',
+      5,
+      mockFetch as typeof fetch,
+      0
+    );
+    expect(fallbackRecords.length).toBe(1);
+    expect(fallbackRecords[0].topic).toBe('站点知识：Fallback Section');
+
+    expect(await fetchSiteFacts('https://nulljson.example', 5, mockFetch as typeof fetch, 0)).toEqual([]);
+    expect(await fetchSiteFacts('https://strjson.example', 5, mockFetch as typeof fetch, 0)).toEqual([]);
+  });
+
+  it('falls back to /llms.txt before /search.json when /facts.json is absent', async () => {
+    const llms = '# Demo App\n这是一个基于代理工作流的开源自动化工具，支持本地部署与插件扩展。';
+    const mockFetch = async (input: RequestInfo | URL) => {
+      if (String(input) === 'https://demo.example/llms.txt') {
+        return new Response(llms, { status: 200 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const records = await fetchSiteFacts('https://demo.example', 10, mockFetch as typeof fetch, 0);
+    expect(records.length).toBe(1);
+    expect(records[0].topic).toContain('Demo App');
+  });
+
   it('prefers /search.json when available', async () => {
     const payload = [
       {

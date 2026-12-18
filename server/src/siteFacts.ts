@@ -76,7 +76,7 @@ function appendArticleFacts(
   for (let idx = 0; idx < chunks.length && target.length < maxRecords; idx++) {
     const partLabel = chunks.length > 1 ? `（第${idx + 1}部分）` : '';
     target.push({
-      id: stableId('site-fact', `${params.url}#${idx}`),
+      id: stableId('site-fact', `${params.url}#${params.title}#${idx}`),
       type: 'fact',
       topic: `${params.prefix}${params.title}${partLabel}`,
       tags: params.tags.slice(0, 8),
@@ -97,6 +97,20 @@ interface ParsedArticle {
   tags: string[];
 }
 
+function buildRecordsFromArticles(
+  articles: ParsedArticle[],
+  maxRecords: number,
+  prefix: string
+): MemoryRecord[] {
+  const perArticle = chunksBudget(articles.length, maxRecords);
+  const records: MemoryRecord[] = [];
+  for (const article of articles) {
+    if (records.length >= maxRecords) break;
+    appendArticleFacts(records, maxRecords, perArticle, { ...article, prefix });
+  }
+  return records;
+}
+
 function parseSearchItem(origin: string, item: unknown): ParsedArticle | null {
   if (typeof item !== 'object' || item === null) return null;
   const rec = item as Record<string, unknown>;
@@ -115,18 +129,13 @@ function parseSearchItem(origin: string, item: unknown): ParsedArticle | null {
 export function recordsFromSearchJson(
   origin: string,
   items: unknown[],
-  maxRecords: number
+  maxRecords: number,
+  prefix = '博客文章：'
 ): MemoryRecord[] {
   const articles = items
     .map((item) => parseSearchItem(origin, item))
     .filter((a): a is ParsedArticle => a !== null && a.text.length >= MIN_CONTENT_CHARS);
-  const perArticle = chunksBudget(articles.length, maxRecords);
-  const records: MemoryRecord[] = [];
-  for (const article of articles) {
-    if (records.length >= maxRecords) break;
-    appendArticleFacts(records, maxRecords, perArticle, { ...article, prefix: '博客文章：' });
-  }
-  return records;
+  return buildRecordsFromArticles(articles, maxRecords, prefix);
 }
 
 function extractXmlTag(block: string, tag: string): string {
@@ -170,13 +179,7 @@ export function recordsFromFeedXml(
   const articles = blocks
     .map((block) => parseFeedBlock(origin, block))
     .filter((a): a is ParsedArticle => a !== null && a.text.length >= MIN_CONTENT_CHARS);
-  const perArticle = chunksBudget(articles.length, maxRecords);
-  const records: MemoryRecord[] = [];
-  for (const article of articles) {
-    if (records.length >= maxRecords) break;
-    appendArticleFacts(records, maxRecords, perArticle, { ...article, prefix: '博客文章：' });
-  }
-  return records;
+  return buildRecordsFromArticles(articles, maxRecords, '博客文章：');
 }
 
 export function recordsFromHtmlPage(url: string, html: string): MemoryRecord[] {
@@ -238,20 +241,75 @@ async function fetchTextWithTimeout(
   return null;
 }
 
-async function trySearchJson(
+function extractJsonItemArray(parsed: unknown): unknown[] {
+  if (Array.isArray(parsed)) return parsed;
+  if (typeof parsed !== 'object' || parsed === null) return [];
+  const rec = parsed as Record<string, unknown>;
+  if (Array.isArray(rec.facts)) return rec.facts;
+  if (Array.isArray(rec.items)) return rec.items;
+  return [];
+}
+
+function parseLlmsSections(origin: string, md: string): ParsedArticle[] {
+  const sections: ParsedArticle[] = [];
+  let title = '';
+  let lines: string[] = [];
+
+  const flush = () => {
+    const text = lines.join(' ').replace(/\s+/g, ' ').trim();
+    if (title && text.length >= MIN_CONTENT_CHARS) {
+      sections.push({ title, url: origin, text, tags: [] });
+    }
+    lines = [];
+  };
+
+  for (const rawLine of md.split(/\r?\n/)) {
+    const heading = /^#{1,3}\s+(.+)$/.exec(rawLine.trim());
+    if (heading) {
+      flush();
+      title = heading[1].trim();
+    } else if (rawLine.trim()) {
+      lines.push(rawLine.trim());
+    }
+  }
+  flush();
+  return sections;
+}
+
+export function recordsFromLlmsTxt(
+  origin: string,
+  md: string,
+  maxRecords: number
+): MemoryRecord[] {
+  return buildRecordsFromArticles(parseLlmsSections(origin, md), maxRecords, '站点知识：');
+}
+
+async function tryJsonIndex(
+  origin: string,
+  jsonPath: string,
+  prefix: string,
+  maxRecords: number,
+  fetchImpl: typeof fetch,
+  retryDelayMs: number
+): Promise<MemoryRecord[]> {
+  const raw = await fetchTextWithTimeout(`${origin}${jsonPath}`, fetchImpl, 45000, retryDelayMs);
+  if (!raw) return [];
+  try {
+    const items = extractJsonItemArray(JSON.parse(raw));
+    return recordsFromSearchJson(origin, items, maxRecords, prefix);
+  } catch {
+    return [];
+  }
+}
+
+async function tryLlmsTxt(
   origin: string,
   maxRecords: number,
   fetchImpl: typeof fetch,
   retryDelayMs: number
 ): Promise<MemoryRecord[]> {
-  const raw = await fetchTextWithTimeout(`${origin}/search.json`, fetchImpl, 45000, retryDelayMs);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? recordsFromSearchJson(origin, parsed, maxRecords) : [];
-  } catch {
-    return [];
-  }
+  const md = await fetchTextWithTimeout(`${origin}/llms.txt`, fetchImpl, 45000, retryDelayMs);
+  return md ? recordsFromLlmsTxt(origin, md, maxRecords) : [];
 }
 
 async function tryFeedXml(
@@ -276,7 +334,27 @@ export async function fetchSiteFacts(
   retryDelayMs = 1200
 ): Promise<MemoryRecord[]> {
   const origin = new URL(siteUrl).origin;
-  const fromSearch = await trySearchJson(origin, maxRecords, fetchImpl, retryDelayMs);
+  const fromFacts = await tryJsonIndex(
+    origin,
+    '/facts.json',
+    '站点知识：',
+    maxRecords,
+    fetchImpl,
+    retryDelayMs
+  );
+  if (fromFacts.length > 0) return fromFacts;
+
+  const fromLlms = await tryLlmsTxt(origin, maxRecords, fetchImpl, retryDelayMs);
+  if (fromLlms.length > 0) return fromLlms;
+
+  const fromSearch = await tryJsonIndex(
+    origin,
+    '/search.json',
+    '博客文章：',
+    maxRecords,
+    fetchImpl,
+    retryDelayMs
+  );
   if (fromSearch.length > 0) return fromSearch;
 
   const fromFeed = await tryFeedXml(origin, maxRecords, fetchImpl, retryDelayMs);
