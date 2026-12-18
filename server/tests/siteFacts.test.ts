@@ -24,12 +24,18 @@ describe('stripHtml and chunkText', () => {
     expect(stripHtml(raw)).toBe('Hello & <World> Line 1');
   });
 
-  it('splits long text into bounded chunks without dropping content', () => {
-    const text = '第一段内容。'.repeat(25) + ' 第二段内容。'.repeat(25);
-    const chunks = chunkText(text, 80, 3);
+  it('splits long text at sentence or word boundaries without slicing identifiers mid-word', () => {
+    const text =
+      'auth-client（JavaScript）：a lightweight login helper；AsyncThreadManager（C++）：thread pool manager；tiny-promise（JavaScript）：promise impl。';
+    const chunks = chunkText(text, 55, 4);
     expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks.length).toBeLessThanOrEqual(3);
-    expect(chunks.every((c) => c.length <= 80)).toBe(true);
+    expect(chunks.every((c) => c.length <= 55)).toBe(true);
+    expect(chunks.some((c) => c.includes('AsyncThreadManager'))).toBe(true);
+    expect(chunks.some((c) => c.endsWith('AsyncT'))).toBe(false);
+
+    // Falls back cleanly on unbroken tokens with no separators
+    const unbroken = 'a'.repeat(90);
+    expect(chunkText(unbroken, 40, 3)).toEqual(['a'.repeat(40), 'a'.repeat(40), 'a'.repeat(10)]);
   });
 });
 

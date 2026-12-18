@@ -15,9 +15,11 @@ const ENTITY_MAP: Record<string, string> = {
 
 const FEED_CANDIDATE_PATHS = ['/rss.xml', '/atom.xml', '/feed.xml', '/index.xml'];
 const MIN_CONTENT_CHARS = 30;
-const CHUNK_CHAR_LIMIT = 460;
+const CHUNK_CHAR_LIMIT = 720;
 const MAX_CHUNKS_PER_ARTICLE = 3;
 const MAX_FETCH_ATTEMPTS = 5;
+const SENTENCE_BREAK_CHARS = '；。！？;\n';
+const CLAUSE_BREAK_CHARS = '，、, ';
 
 function decodeHtmlEntities(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/gi, (match) => {
@@ -34,6 +36,17 @@ export function stripHtml(raw: string): string {
   return decodeHtmlEntities(withoutTags).replace(/\s+/g, ' ').trim();
 }
 
+function findChunkSplit(text: string, start: number, hardEnd: number): number {
+  if (hardEnd >= text.length) return text.length;
+  const minEnd = start + Math.floor((hardEnd - start) * 0.55);
+  for (const charset of [SENTENCE_BREAK_CHARS, CLAUSE_BREAK_CHARS]) {
+    for (let pos = hardEnd; pos > minEnd; pos--) {
+      if (charset.includes(text[pos - 1])) return pos;
+    }
+  }
+  return hardEnd;
+}
+
 export function chunkText(text: string, maxChars: number, maxChunks: number): string[] {
   const clean = text.trim();
   if (!clean) return [];
@@ -42,7 +55,8 @@ export function chunkText(text: string, maxChars: number, maxChunks: number): st
   const chunks: string[] = [];
   let cursor = 0;
   while (cursor < clean.length && chunks.length < maxChunks) {
-    const end = Math.min(cursor + maxChars, clean.length);
+    const hardEnd = Math.min(cursor + maxChars, clean.length);
+    const end = findChunkSplit(clean, cursor, hardEnd);
     chunks.push(clean.slice(cursor, end).trim());
     cursor = end;
   }
