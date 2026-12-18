@@ -122,7 +122,7 @@ sequenceDiagram
     Note over S: 3. 本机内存双路融合打分 (<1ms)<br/>总分 = 0.68 × 余弦相似度 + 0.32 × BM25<br/>取 Top-4 fact + Top-3 style
     Note over S: 4. 组装消息并强制追加职责红线 (保留原提问)<br/>[system(人设+记忆+绝对职责边界), ...history, user(原提问)]
     S-->>U: SSE event: meta (下发 memory_hit 溯源与耗时)
-    S->>L: 5. 流式调用 /chat/completions (max_tokens<=380)
+    S->>L: 5. 流式调用 /chat/completions (max_tokens<=2048)
     loop 逐片流式返回
         L-->>S: delta 文本增量
         S-->>U: SSE event: delta (打字机实时渲染)
@@ -131,7 +131,7 @@ sequenceDiagram
 ```
 
 **四条核心设计不变量**：
-- **防越狱与防刷 Token 治本设计**：开源框架不依赖易被绕过的正则黑名单；费用上限由服务端硬边界兜底（突发限流 + 单 IP 每日 60 次 + 全站每日 500 次 + 输入 ≤ 500 字 + 输出 ≤ 380 Token），对话职责由强制注入每轮 System Prompt 的不可覆盖边界规则做语义把控。
+- **防越狱与防刷 Token 治本设计**：开源框架不依赖易被绕过的正则黑名单；费用上限由服务端硬边界兜底（突发限流 + 单 IP 每日 60 次 + 全站每日 500 次 + 输入 ≤ 500 字 + 输出 ≤ 2048 Token），对话职责由强制注入每轮 System Prompt 的不可覆盖边界规则做语义把控。
 - **职责分工**：语义向量空间由云端 Embedding 模型决定（解决“零拷贝”与“进程间共享内存”等换词语义召回）；余弦相似度计算、BM25 融合打分与排序全在本机内存完成。
 - **原提问不改写**：RAG 捞出的 `fact` 与 `style` 仅注入 `system` 提示词；访客原句作为 `user` 消息原样送入大模型。
 - **多轮上下文与每轮重算**：前端携带当前会话最近 10 条历史维持多轮语境；`system` 提示词每轮以最新提问重算 RAG，避免旧话题残留与 Token 膨胀。

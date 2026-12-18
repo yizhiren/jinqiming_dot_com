@@ -190,7 +190,7 @@ export function buildEnvContent(answers: InitAnswers): string {
     '',
     '# Generation tuning',
     'LLM_TEMPERATURE=0.72',
-    'LLM_MAX_TOKENS=380',
+    'LLM_MAX_TOKENS=2048',
     'LLM_TIMEOUT_MS=60000',
     '',
     '# Chat input & context limits (anti token-burn)',

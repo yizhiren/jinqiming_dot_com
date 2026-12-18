@@ -95,7 +95,7 @@ function loadLlmConfig(env: NodeJS.ProcessEnv): AppConfig['llm'] {
     model: env.LLM_MODEL || 'deepseek-v4.1-flash-1017',
     apiKey: (env.LLM_API_KEY || '').trim(),
     temperature: parseNumber(env.LLM_TEMPERATURE, 0.72),
-    maxTokens: parsePositiveInt(env.LLM_MAX_TOKENS, 380),
+    maxTokens: parsePositiveInt(env.LLM_MAX_TOKENS, 2048),
     timeoutMs: parsePositiveInt(env.LLM_TIMEOUT_MS, 60000),
   };
 }

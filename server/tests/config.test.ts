@@ -194,7 +194,7 @@ describe('loadAppConfig', () => {
     expect(cfg.llm.model).toBe('deepseek-v4.1-flash-1017');
     expect(cfg.embedding.model).toBe('text-embedding-v4');
     expect(cfg.llm.temperature).toBe(0.72);
-    expect(cfg.llm.maxTokens).toBe(380);
+    expect(cfg.llm.maxTokens).toBe(2048);
     expect(cfg.llm.apiKey).toBe('');
     expect(cfg.chat).toEqual({ maxMessageChars: 500, maxHistoryMessages: 10 });
     expect(cfg.rateLimit).toEqual({
