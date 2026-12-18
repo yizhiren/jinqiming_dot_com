@@ -11,6 +11,7 @@ export interface LlmEndpointConfig {
   maxTokens: number;
   timeoutMs: number;
   repetitionPenalty?: number;
+  enableThinking?: boolean;
 }
 
 export interface AppConfig {
@@ -120,6 +121,7 @@ function loadLoraLlmConfig(
     maxTokens: parsePositiveInt(env.LORA_MAX_TOKENS, 256),
     timeoutMs: parsePositiveInt(env.LORA_TIMEOUT_MS, primary.timeoutMs),
     repetitionPenalty: parseNumber(env.LORA_REPETITION_PENALTY, 1.12),
+    enableThinking: (env.LORA_ENABLE_THINKING || 'false').trim().toLowerCase() === 'true',
   };
 }
 

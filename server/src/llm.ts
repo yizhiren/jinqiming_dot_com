@@ -138,6 +138,9 @@ async function streamLiveReply(
   if (llmConfig.repetitionPenalty !== undefined) {
     payload.repetition_penalty = llmConfig.repetitionPenalty;
   }
+  if (llmConfig.enableThinking !== undefined) {
+    payload.enable_thinking = llmConfig.enableThinking;
+  }
 
   const timeoutController = new AbortController();
   const timeout = setTimeout(() => timeoutController.abort(), llmConfig.timeoutMs);

@@ -338,6 +338,7 @@ describe('HTTP API behavior', () => {
         expect(calls[1].url).toBe('http://127.0.0.1:8089/v1/chat/completions');
         expect(calls[1].body.model).toBe('personal-lora-v2');
         expect(calls[1].body.repetition_penalty).toBe(1.12);
+        expect(calls[1].body.enable_thinking).toBe(false);
         expect(calls[1].body.max_tokens).toBe(256);
         const partnerSys = (calls[1].body.messages as Array<{ content: string }>)[0].content;
         expect(partnerSys).toBe('mode:partner');
