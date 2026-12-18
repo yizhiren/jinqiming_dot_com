@@ -1,0 +1,15 @@
+services:
+  digital-twin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: digital-twin-home
+    restart: unless-stopped
+    ports:
+      - "8088:8088"
+    env_file:
+      - .env
+    volumes:
+      - ./instance:/app/instance:ro
+      - ./cache:/app/cache
+    mem_limit: 512m

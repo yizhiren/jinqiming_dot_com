@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+web/dist/
+server/dist/
+
+# Environment & Secrets (NEVER commit real keys!)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*secret*
+*credentials*
+
+# Private personal instance config, persona & chat memories (NEVER commit!)
+instance/
+cache/
+config/profile.json
+data/private/
+data/raw/
+data/wechat*/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+npm-debug.log*
+.cache/
+__pycache__/
+*.pyc
+.venv/
+
+# ub-mode companion tools transient outputs
+.metrics/
+.uml-viewer/
+uml-viewer-log.txt
+target/
+coverage/

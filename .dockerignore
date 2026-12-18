@@ -1,0 +1,17 @@
+node_modules
+.git
+.env
+.env.*
+!.env.example
+instance
+cache
+data/private
+data/raw
+web/dist
+server/dist
+coverage
+.metrics
+.uml-viewer
+target
+*.log
+.DS_Store

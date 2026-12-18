@@ -1,0 +1,69 @@
+{
+  "site": {
+    "domain": "example.com",
+    "title": "Alex · Digital Twin",
+    "description": "Personal homepage and AI digital twin powered by private memory RAG.",
+    "subtitle": "Software Architect / Builder",
+    "notice": "Demo Template · Configure instance/profile.json"
+  },
+  "identity": {
+    "name": "Alex",
+    "handle": "alex",
+    "monogram": "AX",
+    "roles": [
+      "Software Architect",
+      "Indie Builder"
+    ],
+    "bio": "Building reliable systems and creative AI tools. Chat directly with my digital twin below.",
+    "location": "Earth",
+    "statusText": "online · digital_twin"
+  },
+  "chat": {
+    "welcomeHeading": "你好，我是 Alex 的数字分身。",
+    "welcomeIntro": "这里是通用个人主页框架的默认模板。将你的个人资料放入 instance/profile.json 即可完成专属定制。",
+    "inputPlaceholder": "向 Alex 提问，或输入 /blog、/github、/clear…"
+  },
+  "links": [
+    {
+      "id": "blog",
+      "label": "Tech Blog",
+      "shortLabel": "blog.example.com",
+      "description": "Architecture notes and engineering essays",
+      "url": "https://example.com/blog",
+      "icon": "book",
+      "status": "live",
+      "command": "/blog"
+    },
+    {
+      "id": "github",
+      "label": "GitHub",
+      "shortLabel": "github.com/example",
+      "description": "Open-source repositories and experiments",
+      "url": "https://github.com/example",
+      "icon": "github",
+      "status": "live",
+      "command": "/github"
+    },
+    {
+      "id": "project",
+      "label": "AI Project",
+      "shortLabel": "app.example.com",
+      "description": "Featured AI application",
+      "url": "https://example.com/app",
+      "icon": "sparkles",
+      "status": "building",
+      "badge": "Building",
+      "command": "/app"
+    }
+  ],
+  "starterPrompts": [
+    {
+      "label": "你是谁？",
+      "prompt": "简单介绍一下你自己，以及你平时主要关注哪些方向？"
+    },
+    {
+      "label": "如何定制这个主页",
+      "prompt": "我想把这个框架部署成自己的数字分身主页，需要配置哪些文件？"
+    }
+  ]
+}
