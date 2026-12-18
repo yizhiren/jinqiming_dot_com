@@ -232,34 +232,41 @@ export const Sidebar: React.FC<SidebarProps> = ({ profile, runtime }) => {
         <div className="font-mono-geek space-y-2 text-[11.5px]">
           <div className="flex items-center justify-between gap-2">
             <span
-              className="inline-flex items-center gap-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5"
               style={{ color: 'var(--text-muted)' }}
             >
               <Cpu className="h-3.5 w-3.5" />
-              engine
+              模型
             </span>
             <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
               {runtime?.model || 'deepseek-v4.1-flash'}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2">
+          <div
+            className="flex items-center justify-between gap-2"
+            title={
+              runtime
+                ? `共 ${runtime.memoryCounts.total} 条知识（本地 ${
+                    runtime.memoryCounts.total - runtime.memoryCounts.siteFacts
+                  } 条 + 外部同步 ${runtime.memoryCounts.siteFacts} 条），${
+                    runtime.memoryCounts.embedded > 0 ? '语义向量 + 词法混合检索' : '词法检索'
+                  }`
+                : undefined
+            }
+          >
             <span
-              className="inline-flex items-center gap-1.5"
+              className="inline-flex shrink-0 items-center gap-1.5"
               style={{ color: 'var(--text-muted)' }}
             >
               <Database className="h-3.5 w-3.5" />
-              memory
+              知识库
             </span>
-            <span style={{ color: 'var(--text-secondary)' }}>
+            <span className="whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
               {runtime
-                ? `${runtime.memoryCounts.total} nodes · ${
-                    runtime.memoryCounts.embedded > 0 ? 'hybrid' : 'bm25'
-                  }${
-                    runtime.memoryCounts.siteFacts > 0
-                      ? ` (+${runtime.memoryCounts.siteFacts} web)`
-                      : ''
+                ? `${runtime.memoryCounts.total} 条 · ${
+                    runtime.memoryCounts.embedded > 0 ? '混合检索' : '词法检索'
                   }`
-                : 'loading…'}
+                : '加载中…'}
             </span>
           </div>
         </div>
