@@ -93,6 +93,35 @@ function writeSseEvent(res: Response, event: string, data: unknown): void {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+async function resolveChatPlan(deps: AppDeps, message: string, mode: string | undefined) {
+  const activeMode = deps.knowledge.resolveMode(mode);
+  const loraEndpoint = deps.config.loraLlm;
+  if (activeMode?.backend === 'lora' && loraEndpoint?.apiKey) {
+    return {
+      activeMode,
+      backend: 'lora' as const,
+      endpoint: loraEndpoint,
+      systemPrompt: `mode:${activeMode.id}`,
+      facts: [],
+      styles: [],
+      hits: [],
+      retrievalMs: 0,
+    };
+  }
+  const retrieved = await deps.knowledge.retrieve(message, { mode: activeMode?.id });
+  return {
+    activeMode,
+    backend: 'primary' as const,
+    endpoint: deps.config.llm,
+    systemPrompt: deps.knowledge.buildSystemPrompt(
+      retrieved.facts,
+      retrieved.styles,
+      activeMode?.id
+    ),
+    ...retrieved,
+  };
+}
+
 async function runChatStream(
   res: Response,
   deps: AppDeps,
@@ -101,27 +130,25 @@ async function runChatStream(
   mode: string | undefined,
   signal: AbortSignal
 ): Promise<{ hitCount: number; topTopics: string[]; retrievalMs: number; mode?: string }> {
-  const activeMode = deps.knowledge.resolveMode(mode);
-  const { facts, styles, hits, retrievalMs } = await deps.knowledge.retrieve(message, {
-    mode: activeMode?.id,
-  });
-  const systemPrompt = deps.knowledge.buildSystemPrompt(facts, styles, activeMode?.id);
+  const plan = await resolveChatPlan(deps, message, mode);
 
   writeSseEvent(res, 'meta', {
-    mode: deps.config.llm.apiKey ? 'live' : 'demo',
-    personaMode: activeMode?.id,
-    model: deps.config.llm.model,
-    retrievalMs,
+    mode: plan.endpoint.apiKey ? 'live' : 'demo',
+    backend: plan.backend,
+    personaMode: plan.activeMode?.id,
+    model: plan.endpoint.model,
+    retrievalMs: plan.retrievalMs,
   });
 
   await streamChatReply({
     config: deps.config,
+    endpoint: plan.endpoint,
     profileName: deps.profile.identity.name,
-    systemPrompt,
+    systemPrompt: plan.systemPrompt,
     history,
     userMessage: message,
-    facts,
-    styles,
+    facts: plan.facts,
+    styles: plan.styles,
     signal,
     onDelta: (chunk) => writeSseEvent(res, 'delta', { text: chunk }),
     fetchImpl: deps.fetchImpl,
@@ -130,10 +157,10 @@ async function runChatStream(
 
   writeSseEvent(res, 'done', { ok: true });
   return {
-    hitCount: hits.length,
-    topTopics: hits.map((h) => h.topic).slice(0, 3),
-    retrievalMs,
-    mode: activeMode?.id,
+    hitCount: plan.hits.length,
+    topTopics: plan.hits.map((h) => h.topic).slice(0, 3),
+    retrievalMs: plan.retrievalMs,
+    mode: plan.activeMode?.id,
   };
 }
 

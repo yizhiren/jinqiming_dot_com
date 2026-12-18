@@ -253,4 +253,99 @@ describe('HTTP API behavior', () => {
     });
     expect(res.status).toBe(503);
   });
+
+  it('routes lora-backed modes to LORA endpoint bypassing RAG while keeping primary modes on RAG+LLM', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lora-route-test-'));
+    try {
+      const persona = {
+        version: '1.0.0',
+        name: 'Tester',
+        identitySummary: 'Architect',
+        defaultMode: 'work',
+        modes: [
+          { id: 'work', label: '工作', backend: 'primary' as const },
+          { id: 'partner', label: '情侣', backend: 'lora' as const },
+        ],
+        voiceStyle: ['直接'],
+        catchphrases: [],
+        systemPromptTemplate: '你是{{name}}。{{factMemories}}',
+      };
+      fs.writeFileSync(path.join(tmpDir, 'persona.json'), JSON.stringify(persona), 'utf-8');
+      fs.writeFileSync(
+        path.join(tmpDir, 'memories.jsonl'),
+        `${JSON.stringify({ id: 'f1', type: 'fact', topic: '架构', content: '使用 TypeScript 与 Node 22。' })}\n`,
+        'utf-8'
+      );
+
+      const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+        calls.push({ url, body });
+        const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: '收到' } }] })}\n\ndata: [DONE]\n\n`;
+        return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }) as typeof fetch;
+
+      const cfg = loadAppConfig(
+        {
+          INSTANCE_DIR: tmpDir,
+          LLM_BASE_URL: 'https://primary.test/v1',
+          LLM_API_KEY: 'primary-key',
+          LLM_MODEL: 'primary-model',
+          LORA_BASE_URL: 'http://127.0.0.1:8089/v1',
+          LORA_API_KEY: 'local-key',
+          LORA_MODEL: 'personal-lora-v2',
+          LORA_REPETITION_PENALTY: '1.12',
+          LORA_MAX_TOKENS: '256',
+        },
+        process.cwd()
+      );
+      const { profile, source: profileSource } = loadProfile(cfg.instanceDir, cfg.templatesDir);
+      const knowledge = new KnowledgeEngine(cfg, 'example.com');
+      const app = createApp({
+        config: cfg,
+        profile,
+        profileSource,
+        knowledge,
+        fetchImpl: mockFetch,
+      });
+      const srv = app.listen(0);
+      try {
+        const addr = srv.address() as AddressInfo;
+        const url = `http://127.0.0.1:${addr.port}`;
+
+        // 1. Work mode -> primary LLM + RAG facts
+        const workSse = await fetch(`${url}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: '架构用的什么？', mode: 'work' }),
+        }).then((r) => r.text());
+        expect(workSse).toContain('"backend":"primary"');
+        expect(calls[0].url).toBe('https://primary.test/v1/chat/completions');
+        expect(calls[0].body.model).toBe('primary-model');
+        expect(calls[0].body.repetition_penalty).toBeUndefined();
+        const workSys = (calls[0].body.messages as Array<{ content: string }>)[0].content;
+        expect(workSys).toContain('使用 TypeScript 与 Node 22');
+
+        // 2. Partner mode -> LoRA endpoint directly with compact mode:partner system prompt
+        const partnerSse = await fetch(`${url}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: '晚上吃啥', mode: 'partner' }),
+        }).then((r) => r.text());
+        expect(partnerSse).toContain('"backend":"lora"');
+        expect(partnerSse).toContain('"model":"personal-lora-v2"');
+        expect(calls[1].url).toBe('http://127.0.0.1:8089/v1/chat/completions');
+        expect(calls[1].body.model).toBe('personal-lora-v2');
+        expect(calls[1].body.repetition_penalty).toBe(1.12);
+        expect(calls[1].body.max_tokens).toBe(256);
+        const partnerSys = (calls[1].body.messages as Array<{ content: string }>)[0].content;
+        expect(partnerSys).toBe('mode:partner');
+      } finally {
+        await new Promise((resolve) => srv.close(() => resolve()));
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

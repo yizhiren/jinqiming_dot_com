@@ -1,8 +1,9 @@
-import type { AppConfig } from './config.js';
+import type { AppConfig, LlmEndpointConfig } from './config.js';
 import type { ChatMessage, MemoryRecord } from './types.js';
 
 export interface StreamChatParams {
   config: AppConfig;
+  endpoint?: LlmEndpointConfig;
   profileName: string;
   systemPrompt: string;
   history: ChatMessage[];
@@ -111,10 +112,13 @@ async function streamDemoReply(params: StreamChatParams): Promise<{ mode: 'demo'
   return { mode: 'demo' };
 }
 
-async function streamLiveReply(params: StreamChatParams): Promise<{ mode: 'live' }> {
+async function streamLiveReply(
+  params: StreamChatParams,
+  llmConfig: LlmEndpointConfig
+): Promise<{ mode: 'live' }> {
   const { config, systemPrompt, history, userMessage, signal, onDelta } = params;
   const fetchFn = params.fetchImpl ?? fetch;
-  const endpoint = `${config.llm.baseUrl}/chat/completions`;
+  const endpoint = `${llmConfig.baseUrl}/chat/completions`;
   const messages = [
     { role: 'system', content: systemPrompt },
     ...history.slice(-config.chat.maxHistoryMessages).map((m) => ({
@@ -124,8 +128,19 @@ async function streamLiveReply(params: StreamChatParams): Promise<{ mode: 'live'
     { role: 'user', content: userMessage },
   ];
 
+  const payload: Record<string, unknown> = {
+    model: llmConfig.model,
+    messages,
+    temperature: llmConfig.temperature,
+    max_tokens: llmConfig.maxTokens,
+    stream: true,
+  };
+  if (llmConfig.repetitionPenalty !== undefined) {
+    payload.repetition_penalty = llmConfig.repetitionPenalty;
+  }
+
   const timeoutController = new AbortController();
-  const timeout = setTimeout(() => timeoutController.abort(), config.llm.timeoutMs);
+  const timeout = setTimeout(() => timeoutController.abort(), llmConfig.timeoutMs);
   const onParentAbort = () => timeoutController.abort();
   signal.addEventListener('abort', onParentAbort, { once: true });
 
@@ -134,15 +149,9 @@ async function streamLiveReply(params: StreamChatParams): Promise<{ mode: 'live'
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.llm.apiKey}`,
+        Authorization: `Bearer ${llmConfig.apiKey}`,
       },
-      body: JSON.stringify({
-        model: config.llm.model,
-        messages,
-        temperature: config.llm.temperature,
-        max_tokens: config.llm.maxTokens,
-        stream: true,
-      }),
+      body: JSON.stringify(payload),
       signal: timeoutController.signal,
     });
 
@@ -165,8 +174,9 @@ async function streamLiveReply(params: StreamChatParams): Promise<{ mode: 'live'
 export async function streamChatReply(
   params: StreamChatParams
 ): Promise<{ mode: 'live' | 'demo' }> {
-  if (!params.config.llm.apiKey) {
+  const llmConfig = params.endpoint ?? params.config.llm;
+  if (!llmConfig.apiKey) {
     return streamDemoReply(params);
   }
-  return streamLiveReply(params);
+  return streamLiveReply(params, llmConfig);
 }

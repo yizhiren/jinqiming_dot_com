@@ -2,6 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DataSource, ProfileChatConfig, ProfileConfig } from './types.js';
 
+export interface LlmEndpointConfig {
+  providerName: string;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  temperature: number;
+  maxTokens: number;
+  timeoutMs: number;
+  repetitionPenalty?: number;
+}
+
 export interface AppConfig {
   port: number;
   host: string;
@@ -11,15 +22,8 @@ export interface AppConfig {
   instanceDir: string;
   templatesDir: string;
   cacheDir: string;
-  llm: {
-    providerName: string;
-    baseUrl: string;
-    model: string;
-    apiKey: string;
-    temperature: number;
-    maxTokens: number;
-    timeoutMs: number;
-  };
+  llm: LlmEndpointConfig;
+  loraLlm: LlmEndpointConfig | null;
   embedding: {
     baseUrl: string;
     model: string;
@@ -101,6 +105,24 @@ function loadLlmConfig(env: NodeJS.ProcessEnv): AppConfig['llm'] {
   };
 }
 
+function loadLoraLlmConfig(
+  env: NodeJS.ProcessEnv,
+  primary: LlmEndpointConfig
+): LlmEndpointConfig | null {
+  const model = (env.LORA_MODEL || '').trim();
+  if (!model) return null;
+  return {
+    providerName: env.LORA_PROVIDER_NAME || 'Personal LoRA',
+    baseUrl: trimTrailingSlash(env.LORA_BASE_URL || primary.baseUrl),
+    model,
+    apiKey: (env.LORA_API_KEY || primary.apiKey).trim(),
+    temperature: parseNumber(env.LORA_TEMPERATURE, 0.6),
+    maxTokens: parsePositiveInt(env.LORA_MAX_TOKENS, 256),
+    timeoutMs: parsePositiveInt(env.LORA_TIMEOUT_MS, primary.timeoutMs),
+    repetitionPenalty: parseNumber(env.LORA_REPETITION_PENALTY, 1.12),
+  };
+}
+
 function loadEmbeddingConfig(
   env: NodeJS.ProcessEnv,
   llm: AppConfig['llm']
@@ -127,6 +149,7 @@ export function loadAppConfig(
     templatesDir: path.resolve(rootDir, env.TEMPLATES_DIR || './templates'),
     cacheDir: path.resolve(rootDir, env.CACHE_DIR || './cache'),
     llm,
+    loraLlm: loadLoraLlmConfig(env, llm),
     embedding: loadEmbeddingConfig(env, llm),
     rateLimit: {
       windowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_MS, 60000),

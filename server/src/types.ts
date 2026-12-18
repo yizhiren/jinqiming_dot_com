@@ -55,6 +55,8 @@ export interface ProfileConfig {
   starterPrompts: StarterPrompt[];
 }
 
+export type ModeBackend = 'primary' | 'lora';
+
 export interface PersonaModeOption {
   id: string;
   label: string;
@@ -62,6 +64,7 @@ export interface PersonaModeOption {
 }
 
 export interface PersonaModeConfig extends PersonaModeOption {
+  backend?: ModeBackend;
   voiceStyle?: string[];
   catchphrases?: string[];
 }
