@@ -1,18 +1,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
+import { createAdminAuthMiddleware } from './adminAuth.js';
+import type { AnalyticsStore } from './analytics.js';
 import type { AppConfig } from './config.js';
 import { renderIndexHtml } from './html.js';
 import { streamChatReply } from './llm.js';
 import type { KnowledgeEngine } from './rag.js';
-import { createRateLimiter } from './rateLimit.js';
-import type { ChatMessage, DataSource, ProfileConfig, RuntimeStatus } from './types.js';
+import { createRateLimiter, extractClientIp } from './rateLimit.js';
+import type {
+  ChatMessage,
+  DataSource,
+  ProfileConfig,
+  RuntimeStatus,
+  SiteSourceStatus,
+} from './types.js';
 
 export interface AppDeps {
   config: AppConfig;
   profile: ProfileConfig;
   profileSource: DataSource;
   knowledge: KnowledgeEngine;
+  analytics?: AnalyticsStore;
+  getSourceStats?: () => SiteSourceStatus[];
+  triggerSync?: () => Promise<number>;
   fetchImpl?: typeof fetch;
   demoDelayMs?: number;
 }
@@ -86,7 +97,7 @@ async function runChatStream(
   message: string,
   history: ChatMessage[],
   signal: AbortSignal
-): Promise<void> {
+): Promise<{ hitCount: number; topTopics: string[]; retrievalMs: number }> {
   const { facts, styles, hits, retrievalMs } = await deps.knowledge.retrieve(message);
   const systemPrompt = deps.knowledge.buildSystemPrompt(facts, styles);
 
@@ -112,6 +123,11 @@ async function runChatStream(
   });
 
   writeSseEvent(res, 'done', { ok: true });
+  return {
+    hitCount: hits.length,
+    topTopics: hits.map((h) => h.topic).slice(0, 3),
+    retrievalMs,
+  };
 }
 
 function toErrorMessage(err: unknown): string {
@@ -138,16 +154,68 @@ async function handleChatStream(req: Request, res: Response, deps: AppDeps): Pro
   initSseHeaders(res);
   const controller = new AbortController();
   bindAbortOnClose(res, controller);
+  const startedAt = Date.now();
+  const clientIp = extractClientIp(req);
 
   try {
-    await runChatStream(res, deps, parsed.message, parsed.history, controller.signal);
+    const metrics = await runChatStream(res, deps, parsed.message, parsed.history, controller.signal);
+    deps.analytics?.recordChat({
+      clientIp,
+      question: parsed.message,
+      ...metrics,
+      totalMs: Date.now() - startedAt,
+      status: 'ok',
+    });
   } catch (err) {
     if (!controller.signal.aborted) {
       writeSseEvent(res, 'error', { message: toErrorMessage(err) });
+      deps.analytics?.recordChat({
+        clientIp,
+        question: parsed.message,
+        hitCount: 0,
+        topTopics: [],
+        retrievalMs: 0,
+        totalMs: Date.now() - startedAt,
+        status: 'error',
+      });
     }
   } finally {
     if (!res.writableEnded) res.end();
   }
+}
+
+function buildSystemTelemetry(deps: AppDeps) {
+  const mem = process.memoryUsage();
+  return {
+    uptimeSec: Math.round(process.uptime()),
+    rssMb: Number((mem.rss / 1024 / 1024).toFixed(1)),
+    heapUsedMb: Number((mem.heapUsed / 1024 / 1024).toFixed(1)),
+    embeddingModel: deps.config.embedding.model,
+    rateLimit: deps.config.rateLimit,
+  };
+}
+
+function mountAdminRoutes(app: express.Express, deps: AppDeps): void {
+  const adminAuth = createAdminAuthMiddleware(deps.config.adminToken);
+
+  app.get('/api/admin/overview', adminAuth, (_req, res) => {
+    res.json({
+      runtime: buildRuntimeStatus(deps),
+      analytics: deps.analytics?.getAdminSnapshot(deps.config.rateLimit.dailyGlobalMax) ?? null,
+      sources: deps.getSourceStats?.() ?? [],
+      system: buildSystemTelemetry(deps),
+    });
+  });
+
+  app.post('/api/admin/sync', adminAuth, async (_req, res) => {
+    const syncedCount = deps.triggerSync ? await deps.triggerSync() : 0;
+    res.json({
+      ok: true,
+      syncedCount,
+      sources: deps.getSourceStats?.() ?? [],
+      runtime: buildRuntimeStatus(deps),
+    });
+  });
 }
 
 function mountStaticFrontend(app: express.Express, deps: AppDeps): void {
@@ -182,18 +250,26 @@ export function createApp(deps: AppDeps): express.Express {
     });
   });
 
-  app.get('/api/profile', (_req, res) => {
+  app.get('/api/profile', (req, res) => {
+    if (req.query.track !== '0') {
+      deps.analytics?.recordVisit(extractClientIp(req));
+    }
     res.json({
       profile: deps.profile,
       runtime: buildRuntimeStatus(deps),
+      stats: deps.analytics?.getPublicStats() ?? null,
     });
   });
 
-  const limiter = createRateLimiter(deps.config.rateLimit);
+  const limiter = createRateLimiter({
+    ...deps.config.rateLimit,
+    onLimited: () => deps.analytics?.recordRateLimit(),
+  });
   app.post('/api/chat', limiter, (req, res) => {
     void handleChatStream(req, res, deps);
   });
 
+  mountAdminRoutes(app, deps);
   mountStaticFrontend(app, deps);
   return app;
 }

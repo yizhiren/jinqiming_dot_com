@@ -56,8 +56,10 @@ flowchart TB
 
 | 目录 / 文件 | 归属 | 职责 | 改动后生效方式 |
 | :--- | :--- | :--- | :--- |
-| `web/src/` | 通用框架（入 Git） | 极简极客 UI：身份外链侧栏、流式对话舞台、`⌘K` 命令面板 | `docker compose up -d --build` |
-| `server/src/app.ts` | 通用框架（入 Git） | HTTP 入口、请求校验、SSE 流输出、HTML 元信息注入 | `docker compose up -d --build` |
+| `web/src/` | 通用框架（入 Git） | 极简极客 UI：身份外链侧栏、流式对话舞台、底部 Footer（访问计数+备案）、隐藏 `/admin` 数据看板 | `docker compose up -d --build` |
+| `server/src/app.ts` | 通用框架（入 Git） | HTTP 入口、请求校验、SSE 流输出、HTML 元信息注入、`/api/admin/*` 后台接口 | `docker compose up -d --build` |
+| `server/src/analytics.ts` | 通用框架（入 Git） | 访问 PV/UV（加盐哈希去重）、对话审计日志与限流计数持久化（`cache/analytics.json`） | `docker compose up -d --build` |
+| `server/src/adminAuth.ts` | 通用框架（入 Git） | `ADMIN_TOKEN` 恒定时间 Bearer 校验（未配置默认关闭后台接口） | `docker compose up -d --build` |
 | `server/src/guardrail.ts` | 通用框架（入 Git） | 系统提示词不可覆盖的职责边界与反越狱硬规则 | `docker compose up -d --build` |
 | `server/src/rateLimit.ts` | 通用框架（入 Git） | 滑动窗口突发限流 + 单 IP 每日配额 + 全站每日总配额 | `docker compose up -d --build` |
 | `server/src/config.ts` | 通用框架（入 Git） | 环境变量解析、`instance/` 优先于 `templates/` 的文件解析 | `docker compose up -d --build` |
@@ -67,18 +69,19 @@ flowchart TB
 | `server/src/llm.ts` | 通用框架（入 Git） | OpenAI 兼容流式推理客户端、无 Key 时通用 Demo 降级 | `docker compose up -d --build` |
 | `templates/` | 通用框架（入 Git） | 开箱即用的空白/示例模板，确保新克隆仓库零配置可启动 | `docker compose up -d --build` |
 | `instance/` | 个人实例（`.gitignore`） | 站主的域名、姓名、外链、欢迎语、人格与私有记忆 | 同步后 `docker compose restart` |
-| `cache/` | 运行缓存（`.gitignore`） | 外部站点同步缓存（`site-facts.json`）与增量向量缓存（`embeddings.json`） | 自动创建与增量维护 |
-| `.env` | 运行密钥（`.gitignore`） | 大模型/Embedding 参数、API Key、限流阈值、外部事实站点 `FACT_SITE_URLS` | `docker compose up -d --force-recreate` |
+| `cache/` | 运行缓存（`.gitignore`） | 外部站点按源缓存（`site-facts.json`）、增量向量缓存（`embeddings.json`）与统计日志（`analytics.json`） | 自动创建与增量维护 |
+| `.env` | 运行密钥（`.gitignore`） | 大模型/Embedding 参数、API Key、限流阈值、`FACT_SITE_URLS`、后台口令 `ADMIN_TOKEN` | `docker compose up -d --force-recreate` |
 
 ### 3. 接口契约
 
-- `GET /`：服务端将 `profile.json` 中的标题、简介、Monogram 图标安全转义并注入 `index.html` 返回。
+- `GET /` / `GET /admin`：服务端注入 `profile.json` 元信息返回前端 SPA（`/admin` 为隐藏后台控制台路由）。
 - `GET /healthz`：健康检查与运行遥测（`mode`、`model`、`profileSource`、`knowledgeSource`、`memoryCounts`）。
-- `GET /api/profile`：下发 `profile.json`（含外链、欢迎语、破冰问题）及当前运行时状态。
+- `GET /api/profile`：记录一次访问统计（`?track=0` 跳过计数），下发 `profile.json`（含外链、Footer 备案配置）、运行时状态与公开访问计数 `stats`。
 - `POST /api/chat`：请求体 `{ message, history }`，返回 `text/event-stream`：
   - `event: meta` — 检索耗时与命中的记忆片段（前端可折叠展示 `memory_hit`）
   - `event: delta` — 模型增量文本分片
   - `event: done` / `event: error` — 结束或异常通知
+- `GET /api/admin/overview` & `POST /api/admin/sync`：需 `Authorization: Bearer <ADMIN_TOKEN>`，返回访问 7 日趋势、最近访客提问日志、各知识源条数/更新时间与进程遥测，并支持触发立即同步外部知识源与向量刷新。
 
 ### 4. 正式端口与域名接入（80 / 443）
 

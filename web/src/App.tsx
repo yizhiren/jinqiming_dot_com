@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Header } from './components/Header';
-import { Sidebar } from './components/Sidebar';
+import { AdminPage } from './components/AdminPage';
 import { ChatStage } from './components/ChatStage';
 import { CommandPalette } from './components/CommandPalette';
-import type { ProfileConfig, RuntimeStatus, UIMessage } from './types';
+import { Footer } from './components/Footer';
+import { Header } from './components/Header';
+import { Sidebar } from './components/Sidebar';
+import type { ProfileConfig, PublicSiteStats, RuntimeStatus, UIMessage } from './types';
 
 const DEFAULT_PROFILE: ProfileConfig = {
   site: {
@@ -35,8 +37,10 @@ function uid(): string {
 }
 
 export function App() {
+  const isAdminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin';
   const [profile, setProfile] = useState<ProfileConfig>(DEFAULT_PROFILE);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
+  const [siteStats, setSiteStats] = useState<PublicSiteStats | null>(null);
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [showMemoryTrace, setShowMemoryTrace] = useState(true);
@@ -54,21 +58,35 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    fetch('/api/profile')
+    const endpoint = isAdminRoute ? '/api/profile?track=0' : '/api/profile';
+    fetch(endpoint)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { profile?: ProfileConfig; runtime?: RuntimeStatus } | null) => {
-        if (data?.profile) {
-          setProfile(data.profile);
-          document.title = data.profile.site.title;
+      .then(
+        (
+          data: {
+            profile?: ProfileConfig;
+            runtime?: RuntimeStatus;
+            stats?: PublicSiteStats | null;
+          } | null
+        ) => {
+          if (data?.profile) {
+            setProfile(data.profile);
+            document.title = isAdminRoute
+              ? `Admin · ${data.profile.site.domain}`
+              : data.profile.site.title;
+          }
+          if (data?.runtime) {
+            setRuntime(data.runtime);
+          }
+          if (data?.stats) {
+            setSiteStats(data.stats);
+          }
         }
-        if (data?.runtime) {
-          setRuntime(data.runtime);
-        }
-      })
+      )
       .catch(() => {
         // Keep fallback profile
       });
-  }, []);
+  }, [isAdminRoute]);
 
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
@@ -224,6 +242,10 @@ export function App() {
                   );
                 } else if (currentEvent === 'error' && typeof payload.message === 'string') {
                   throw new Error(payload.message);
+                } else if (currentEvent === 'done') {
+                  setSiteStats((prev) =>
+                    prev ? { ...prev, totalChats: prev.totalChats + 1 } : prev
+                  );
                 }
               } catch (parseErr) {
                 if (currentEvent === 'error') throw parseErr;
@@ -257,6 +279,12 @@ export function App() {
     [handleClearChat, handleToggleTheme, isStreaming, messages, profile.links]
   );
 
+  if (isAdminRoute) {
+    return (
+      <AdminPage profile={profile} theme={theme} onToggleTheme={handleToggleTheme} />
+    );
+  }
+
   return (
     <div className="bg-dot-grid flex min-h-screen flex-col">
       <Header
@@ -282,6 +310,8 @@ export function App() {
           onClearChat={handleClearChat}
         />
       </div>
+
+      <Footer profile={profile} stats={siteStats} />
 
       <CommandPalette
         open={paletteOpen}

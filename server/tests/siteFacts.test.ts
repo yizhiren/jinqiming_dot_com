@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   chunkText,
+  createSiteFactSyncer,
   fetchSiteFacts,
   readSiteFactsCache,
   recordsFromFeedXml,
@@ -602,6 +603,23 @@ describe('fetchSiteFacts and syncAllSiteFacts', () => {
 
       const noop = startSiteFactSync({ urls: [], maxRecords: 5, refreshHours: 0, onSynced: () => {} });
       noop();
+
+      const emptySyncer = createSiteFactSyncer({ urls: [], maxRecords: 5, refreshHours: 0, onSynced: () => {} });
+      expect(await emptySyncer.syncNow()).toEqual([]);
+      expect(emptySyncer.getSourceStats()).toEqual([]);
+      emptySyncer.stop();
+
+      const liveSyncer = createSiteFactSyncer({
+        urls: ['https://sync.example'],
+        maxRecords: 5,
+        refreshHours: 0,
+        fetchImpl: mockFetch as typeof fetch,
+        onSynced: () => {},
+      });
+      const syncedNow = await liveSyncer.syncNow();
+      expect(syncedNow.length).toBe(1);
+      expect(liveSyncer.getSourceStats()[0]).toMatchObject({ url: 'https://sync.example', count: 1 });
+      liveSyncer.stop();
     } finally {
       vi.useRealTimers();
     }

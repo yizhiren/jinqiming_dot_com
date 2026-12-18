@@ -23,6 +23,15 @@ export interface ProfileChatConfig {
   inputPlaceholder: string;
 }
 
+export interface ProfileFooterConfig {
+  copyright?: string;
+  icp?: string;
+  icpUrl?: string;
+  police?: string;
+  policeUrl?: string;
+  showStats?: boolean;
+}
+
 export interface ProfileConfig {
   site: {
     domain: string;
@@ -30,6 +39,7 @@ export interface ProfileConfig {
     description: string;
     subtitle: string;
     notice?: string;
+    footer?: ProfileFooterConfig;
   };
   identity: {
     name: string;
@@ -77,6 +87,12 @@ export interface RetrievedMemory {
 export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+}
+
+export interface SiteSourceStatus {
+  url: string;
+  count: number;
+  updatedAt: string | null;
 }
 
 export interface RuntimeStatus {

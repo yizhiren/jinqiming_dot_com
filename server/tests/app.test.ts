@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AnalyticsStore } from '../src/analytics.js';
 import { createApp, parseChatRequest } from '../src/app.js';
 import { loadAppConfig, loadProfile } from '../src/config.js';
 import { KnowledgeEngine } from '../src/rag.js';
@@ -154,5 +155,101 @@ describe('HTTP API behavior', () => {
     } finally {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
+  });
+
+  it('tracks visits/chats/rate-limits and protects /api/admin/overview and /api/admin/sync', async () => {
+    const adminDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdt-admin-'));
+    try {
+      const templatesDir = path.resolve(process.cwd(), 'templates');
+      const config = loadAppConfig(
+        {
+          INSTANCE_DIR: path.join(adminDir, 'missing'),
+          TEMPLATES_DIR: templatesDir,
+          CACHE_DIR: path.join(adminDir, 'cache'),
+          LLM_API_KEY: '',
+          ADMIN_TOKEN: 'super-secret-token',
+          RATE_LIMIT_MAX_REQUESTS: '1',
+        },
+        adminDir
+      );
+      const { profile, source: profileSource } = loadProfile(config.instanceDir, templatesDir);
+      const knowledge = new KnowledgeEngine(config, profile.site.domain);
+      const analytics = new AnalyticsStore(config.cacheDir, { salt: 'app-test' });
+      let syncCalls = 0;
+
+      const app = createApp({
+        config,
+        profile,
+        profileSource,
+        knowledge,
+        analytics,
+        demoDelayMs: 0,
+        getSourceStats: () => [{ url: 'https://blog.example/search.json', count: 5, updatedAt: '2026-12-18T10:00:00Z' }],
+        triggerSync: async () => {
+          syncCalls += 1;
+          return 5;
+        },
+      });
+
+      const server = await new Promise<import('node:http').Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      try {
+        // Unauthorized admin calls rejected
+        const unauth = await fetch(`${url}/api/admin/overview`);
+        expect(unauth.status).toBe(401);
+
+        // Profile tracks visit unless track=0
+        const p1 = await fetch(`${url}/api/profile`).then((r) => r.json());
+        expect(p1.stats.totalPv).toBe(1);
+        const p2 = await fetch(`${url}/api/profile?track=0`).then((r) => r.json());
+        expect(p2.stats.totalPv).toBe(1);
+
+        // 1st chat succeeds, 2nd triggers 429 and increments rateLimited
+        await fetch(`${url}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: '你好' }),
+        }).then((r) => r.text());
+        const limited = await fetch(`${url}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: '第二条' }),
+        });
+        expect(limited.status).toBe(429);
+
+        // Authorized admin overview returns analytics + sources + telemetry
+        const overview = await fetch(`${url}/api/admin/overview`, {
+          headers: { Authorization: 'Bearer super-secret-token' },
+        }).then((r) => r.json());
+        expect(overview.analytics.summary.totalPv).toBe(1);
+        expect(overview.analytics.summary.totalChats).toBe(1);
+        expect(overview.analytics.summary.totalRateLimited).toBe(1);
+        expect(overview.analytics.recentChats[0].question).toBe('你好');
+        expect(overview.sources[0].count).toBe(5);
+        expect(overview.system.rssMb).toBeGreaterThan(0);
+
+        // Authorized manual sync endpoint
+        const syncRes = await fetch(`${url}/api/admin/sync`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer super-secret-token' },
+        }).then((r) => r.json());
+        expect(syncRes.ok).toBe(true);
+        expect(syncRes.syncedCount).toBe(5);
+        expect(syncCalls).toBe(1);
+      } finally {
+        await new Promise((resolve) => server.close(() => resolve()));
+      }
+    } finally {
+      fs.rmSync(adminDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns 503 on admin endpoints when ADMIN_TOKEN is not configured', async () => {
+    const res = await fetch(`${baseUrl}/api/admin/overview`, {
+      headers: { Authorization: 'Bearer anything' },
+    });
+    expect(res.status).toBe(503);
   });
 });

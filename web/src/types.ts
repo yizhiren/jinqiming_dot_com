@@ -23,6 +23,15 @@ export interface ProfileChatConfig {
   inputPlaceholder: string;
 }
 
+export interface ProfileFooterConfig {
+  copyright?: string;
+  icp?: string;
+  icpUrl?: string;
+  police?: string;
+  policeUrl?: string;
+  showStats?: boolean;
+}
+
 export interface ProfileConfig {
   site: {
     domain: string;
@@ -30,6 +39,7 @@ export interface ProfileConfig {
     description: string;
     subtitle: string;
     notice?: string;
+    footer?: ProfileFooterConfig;
   };
   identity: {
     name: string;
@@ -58,6 +68,67 @@ export interface RuntimeStatus {
     styles: number;
     embedded: number;
     siteFacts: number;
+  };
+}
+
+export interface PublicSiteStats {
+  totalPv: number;
+  totalUv: number;
+  todayPv: number;
+  todayUv: number;
+  totalChats: number;
+}
+
+export interface SiteSourceStatus {
+  url: string;
+  count: number;
+  updatedAt: string | null;
+}
+
+export interface ChatAuditEntry {
+  id: string;
+  timestamp: string;
+  visitorId: string;
+  question: string;
+  hitCount: number;
+  topTopics: string[];
+  retrievalMs: number;
+  totalMs: number;
+  status: 'ok' | 'error';
+}
+
+export interface DailyTrendPoint {
+  date: string;
+  pv: number;
+  uv: number;
+  chats: number;
+  rateLimited: number;
+}
+
+export interface AdminOverviewData {
+  runtime: RuntimeStatus;
+  analytics: {
+    summary: PublicSiteStats & {
+      todayChats: number;
+      totalRateLimited: number;
+      todayRateLimited: number;
+      dailyGlobalMax: number;
+    };
+    trend7d: DailyTrendPoint[];
+    recentChats: ChatAuditEntry[];
+  } | null;
+  sources: SiteSourceStatus[];
+  system: {
+    uptimeSec: number;
+    rssMb: number;
+    heapUsedMb: number;
+    embeddingModel: string;
+    rateLimit: {
+      windowMs: number;
+      maxRequests: number;
+      dailyIpMax: number;
+      dailyGlobalMax: number;
+    };
   };
 }
 

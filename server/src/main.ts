@@ -1,9 +1,10 @@
 import dotenv from 'dotenv';
+import { AnalyticsStore } from './analytics.js';
 import { createApp } from './app.js';
 import { loadAppConfig, loadProfile } from './config.js';
 import { syncRecordEmbeddings } from './embeddings.js';
 import { KnowledgeEngine } from './rag.js';
-import { startSiteFactSync } from './siteFacts.js';
+import { createSiteFactSyncer } from './siteFacts.js';
 
 dotenv.config();
 
@@ -13,10 +14,10 @@ const { profile, source: profileSource } = loadProfile(
   config.templatesDir
 );
 const knowledge = new KnowledgeEngine(config, profile.site.domain);
-const app = createApp({ config, profile, profileSource, knowledge });
+const analytics = new AnalyticsStore(config.cacheDir);
 
-let embeddingChain = Promise.resolve();
-const scheduleEmbeddingSync = () => {
+let embeddingChain: Promise<void> = Promise.resolve();
+const scheduleEmbeddingSync = (): Promise<void> => {
   embeddingChain = embeddingChain.then(async () => {
     const vectors = await syncRecordEmbeddings({
       records: knowledge.getRecords(),
@@ -33,7 +34,34 @@ const scheduleEmbeddingSync = () => {
       );
     }
   });
+  return embeddingChain;
 };
+
+const syncer = createSiteFactSyncer({
+  ...config.factSites,
+  cacheDir: config.cacheDir,
+  onSynced: (facts) => {
+    knowledge.setExternalFacts(facts);
+    console.log(
+      `[${profile.site.domain}] synced ${facts.length} site facts from ${config.factSites.urls.join(', ')}`
+    );
+    void scheduleEmbeddingSync();
+  },
+});
+
+const app = createApp({
+  config,
+  profile,
+  profileSource,
+  knowledge,
+  analytics,
+  getSourceStats: () => syncer.getSourceStats(),
+  triggerSync: async () => {
+    const facts = await syncer.syncNow();
+    await scheduleEmbeddingSync();
+    return facts.length;
+  },
+});
 
 app.listen(config.port, config.host, () => {
   const stats = knowledge.getStats();
@@ -41,17 +69,5 @@ app.listen(config.port, config.host, () => {
   console.log(
     `[${profile.site.domain}] listening on http://${config.host}:${config.port} | mode=${mode} | model=${config.llm.model} | profile=${profileSource} | memories=${stats.memoryCounts.total} (${stats.knowledgeSource})`
   );
-
-  scheduleEmbeddingSync();
-  startSiteFactSync({
-    ...config.factSites,
-    cacheDir: config.cacheDir,
-    onSynced: (facts) => {
-      knowledge.setExternalFacts(facts);
-      console.log(
-        `[${profile.site.domain}] synced ${facts.length} site facts from ${config.factSites.urls.join(', ')}`
-      );
-      scheduleEmbeddingSync();
-    },
-  });
+  void scheduleEmbeddingSync();
 });

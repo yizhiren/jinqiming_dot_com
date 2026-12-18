@@ -9,6 +9,7 @@ export interface RateLimitOptions {
   maxRequests: number;
   dailyIpMax?: number;
   dailyGlobalMax?: number;
+  onLimited?: () => void;
 }
 
 interface DailyCounter {
@@ -91,6 +92,7 @@ export function createRateLimiter(
 
     const quotaError = checkDailyQuota(daily, ip, options);
     if (quotaError) {
+      options.onLimited?.();
       res.status(429).json({ error: quotaError });
       return;
     }
@@ -100,6 +102,7 @@ export function createRateLimiter(
     bucket.timestamps = bucket.timestamps.filter((ts) => ts > cutoff);
 
     if (bucket.timestamps.length >= options.maxRequests) {
+      options.onLimited?.();
       res.status(429).json({ error: '请求太快啦，稍微歇几秒再聊。' });
       return;
     }

@@ -4,7 +4,13 @@
     "title": "Alex · Digital Twin",
     "description": "Personal homepage and AI digital twin powered by private memory RAG.",
     "subtitle": "Software Architect / Builder",
-    "notice": "Demo Template · Configure instance/profile.json"
+    "notice": "Demo Template · Configure instance/profile.json",
+    "footer": {
+      "copyright": "© 2026 example.com",
+      "icp": "",
+      "icpUrl": "https://beian.miit.gov.cn/",
+      "showStats": true
+    }
   },
   "identity": {
     "name": "Alex",

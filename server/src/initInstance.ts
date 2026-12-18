@@ -211,6 +211,9 @@ export function buildEnvContent(answers: InitAnswers): string {
     'RATE_LIMIT_MAX_REQUESTS=12',
     'RATE_LIMIT_DAILY_IP_MAX=60',
     'RATE_LIMIT_DAILY_GLOBAL_MAX=500',
+    '',
+    '# Optional: Secret token to enable hidden /admin dashboard',
+    'ADMIN_TOKEN=',
   ];
   return `${lines.join('\n')}\n`;
 }

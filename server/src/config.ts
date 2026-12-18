@@ -40,6 +40,7 @@ export interface AppConfig {
     maxRecords: number;
     refreshHours: number;
   };
+  adminToken: string;
 }
 
 export interface ResolvedFile {
@@ -138,6 +139,7 @@ export function loadAppConfig(
       maxHistoryMessages: parsePositiveInt(env.CHAT_MAX_HISTORY_MESSAGES, 10),
     },
     factSites: loadFactSitesConfig(env),
+    adminToken: (env.ADMIN_TOKEN || '').trim(),
   };
 }
 

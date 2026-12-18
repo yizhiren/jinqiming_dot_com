@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MemoryRecord } from './types.js';
+import type { MemoryRecord, SiteSourceStatus } from './types.js';
 
 const ENTITY_MAP: Record<string, string> = {
   '&amp;': '&',
@@ -690,21 +690,81 @@ export interface SiteSyncOptions {
   fetchImpl?: typeof fetch;
 }
 
-function restoreInitialCache(options: SiteSyncOptions): Record<string, MemoryRecord[]> {
-  if (!options.cacheDir) return {};
-  const cached = readSiteFactsCache(options.cacheDir, options.urls);
-  if (cached.length > 0) options.onSynced(cached);
-  return readSiteFactsByUrl(options.cacheDir);
+export interface SiteFactSyncer {
+  stop: () => void;
+  syncNow: () => Promise<MemoryRecord[]>;
+  getSourceStats: () => SiteSourceStatus[];
 }
 
-export function startSiteFactSync(options: SiteSyncOptions): () => void {
-  if (options.urls.length === 0) return () => {};
+function restoreInitialCache(options: SiteSyncOptions): {
+  byUrl: Record<string, MemoryRecord[]>;
+  updatedAt: string | null;
+} {
+  if (!options.cacheDir) return { byUrl: {}, updatedAt: null };
+  const payload = readSiteFactsCachePayload(options.cacheDir);
+  const cached = readSiteFactsCache(options.cacheDir, options.urls);
+  if (cached.length > 0) options.onSynced(cached);
+  return {
+    byUrl: readSiteFactsByUrl(options.cacheDir),
+    updatedAt: payload?.updatedAt ?? null,
+  };
+}
 
-  let cachedByUrl = restoreInitialCache(options);
+function buildSourceStats(
+  urls: string[],
+  byUrl: Record<string, MemoryRecord[]>,
+  updatedByUrl: Record<string, string | null>
+): SiteSourceStatus[] {
+  return urls.map((url) => ({
+    url,
+    count: byUrl[url]?.length ?? 0,
+    updatedAt: updatedByUrl[url] ?? null,
+  }));
+}
+
+function initUpdatedMap(
+  urls: string[],
+  byUrl: Record<string, MemoryRecord[]>,
+  updatedAt: string | null
+): Record<string, string | null> {
+  const map: Record<string, string | null> = {};
+  for (const url of urls) {
+    map[url] = byUrl[url]?.length ? updatedAt : null;
+  }
+  return map;
+}
+
+function markUpdatedSources(
+  urls: string[],
+  byUrl: Record<string, MemoryRecord[]>,
+  updatedByUrl: Record<string, string | null>
+): void {
+  const nowIso = new Date().toISOString();
+  for (const url of urls) {
+    if (byUrl[url]?.length) updatedByUrl[url] = nowIso;
+  }
+}
+
+function schedulePeriodicSync(refreshHours: number, task: () => void): () => void {
+  if (refreshHours <= 0) return () => {};
+  const timer = setInterval(task, refreshHours * 3600 * 1000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+export function createSiteFactSyncer(options: SiteSyncOptions): SiteFactSyncer {
+  if (options.urls.length === 0) {
+    return { stop: () => {}, syncNow: async () => [], getSourceStats: () => [] };
+  }
+
+  const initial = restoreInitialCache(options);
+  let cachedByUrl = initial.byUrl;
+  const updatedByUrl = initUpdatedMap(options.urls, cachedByUrl, initial.updatedAt);
   const fetchImpl = options.fetchImpl ?? fetch;
   const retryDelayMs = options.retryDelayMs ?? 1200;
+  let inflight: Promise<MemoryRecord[]> | null = null;
 
-  const run = async () => {
+  const executeSync = async (): Promise<MemoryRecord[]> => {
     const result = await syncSiteFactsByUrl(
       options.urls,
       options.maxRecords,
@@ -712,18 +772,33 @@ export function startSiteFactSync(options: SiteSyncOptions): () => void {
       fetchImpl,
       retryDelayMs
     );
-    if (result.records.length === 0) return;
+    if (result.records.length === 0) return [];
     cachedByUrl = result.byUrl;
+    markUpdatedSources(options.urls, result.byUrl, updatedByUrl);
     if (options.cacheDir) {
       writeSiteFactsCache(options.cacheDir, options.urls, result.records, result.byUrl);
     }
     options.onSynced(result.records);
+    return result.records;
   };
 
-  void run();
-  if (options.refreshHours <= 0) return () => {};
+  const syncNow = (): Promise<MemoryRecord[]> => {
+    inflight ??= executeSync().finally(() => {
+      inflight = null;
+    });
+    return inflight;
+  };
 
-  const timer = setInterval(() => void run(), options.refreshHours * 3600 * 1000);
-  timer.unref();
-  return () => clearInterval(timer);
+  void syncNow();
+  const stop = schedulePeriodicSync(options.refreshHours, () => void syncNow());
+
+  return {
+    stop,
+    syncNow,
+    getSourceStats: () => buildSourceStats(options.urls, cachedByUrl, updatedByUrl),
+  };
+}
+
+export function startSiteFactSync(options: SiteSyncOptions): () => void {
+  return createSiteFactSyncer(options).stop;
 }
