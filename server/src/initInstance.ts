@@ -190,8 +190,12 @@ export function buildEnvContent(answers: InitAnswers): string {
     '',
     '# Generation tuning',
     'LLM_TEMPERATURE=0.72',
-    'LLM_MAX_TOKENS=1024',
+    'LLM_MAX_TOKENS=380',
     'LLM_TIMEOUT_MS=60000',
+    '',
+    '# Chat input & context limits (anti token-burn)',
+    'CHAT_MAX_MESSAGE_CHARS=500',
+    'CHAT_MAX_HISTORY_MESSAGES=6',
     '',
     '# Instance config & memory directories',
     'INSTANCE_DIR=./instance',
@@ -202,9 +206,11 @@ export function buildEnvContent(answers: InitAnswers): string {
     'FACT_SITE_MAX_RECORDS=60',
     'FACT_SITE_REFRESH_HOURS=12',
     '',
-    '# Rate limiting (per IP)',
+    '# Rate limiting & daily quotas (per IP + global)',
     'RATE_LIMIT_WINDOW_MS=60000',
-    'RATE_LIMIT_MAX_REQUESTS=20',
+    'RATE_LIMIT_MAX_REQUESTS=12',
+    'RATE_LIMIT_DAILY_IP_MAX=60',
+    'RATE_LIMIT_DAILY_GLOBAL_MAX=500',
   ];
   return `${lines.join('\n')}\n`;
 }

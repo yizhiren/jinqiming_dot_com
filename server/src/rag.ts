@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataFile, type AppConfig } from './config.js';
+import { buildScopeGuardBlock } from './guardrail.js';
 import type { DataSource, MemoryRecord, PersonaConfig, RetrievedMemory } from './types.js';
 
 interface IndexedMemory {
@@ -322,12 +323,13 @@ export class KnowledgeEngine {
   public buildSystemPrompt(facts: MemoryRecord[], styles: MemoryRecord[]): string {
     const p = this.persona;
     const voiceStyleBullets = p.voiceStyle.map((line, i) => `${i + 1}. ${line}`).join('\n');
-    return p.systemPromptTemplate
+    const basePrompt = p.systemPromptTemplate
       .replaceAll('{{name}}', p.name)
       .replaceAll('{{domain}}', this.domain)
       .replaceAll('{{identitySummary}}', p.identitySummary)
       .replaceAll('{{voiceStyleBullets}}', voiceStyleBullets)
       .replaceAll('{{factMemories}}', formatFacts(facts))
       .replaceAll('{{styleExamples}}', formatStyles(styles, p.name));
+    return `${basePrompt}\n\n${buildScopeGuardBlock(p.name)}`;
   }
 }

@@ -140,6 +140,10 @@ describe('loadAppConfig', () => {
       LLM_TIMEOUT_MS: '15000',
       RATE_LIMIT_WINDOW_MS: '30000',
       RATE_LIMIT_MAX_REQUESTS: '10',
+      RATE_LIMIT_DAILY_IP_MAX: '50',
+      RATE_LIMIT_DAILY_GLOBAL_MAX: '400',
+      CHAT_MAX_MESSAGE_CHARS: '300',
+      CHAT_MAX_HISTORY_MESSAGES: '4',
       FACT_SITE_URLS: ' https://a.example.com , https://b.example.com/ ',
       FACT_SITE_MAX_RECORDS: '40',
       FACT_SITE_REFRESH_HOURS: '6',
@@ -157,7 +161,16 @@ describe('loadAppConfig', () => {
     expect(cfg.embedding.baseUrl).toBe('https://api.example.com/v1');
     expect(cfg.llm.temperature).toBe(0.5);
     expect(cfg.llm.maxTokens).toBe(512);
-    expect(cfg.rateLimit).toEqual({ windowMs: 30000, maxRequests: 10 });
+    expect(cfg.rateLimit).toEqual({
+      windowMs: 30000,
+      maxRequests: 10,
+      dailyIpMax: 50,
+      dailyGlobalMax: 400,
+    });
+    expect(cfg.chat).toEqual({
+      maxMessageChars: 300,
+      maxHistoryMessages: 4,
+    });
     expect(cfg.factSites).toEqual({
       urls: ['https://a.example.com', 'https://b.example.com'],
       maxRecords: 40,
@@ -181,8 +194,15 @@ describe('loadAppConfig', () => {
     expect(cfg.llm.model).toBe('deepseek-v4.1-flash-1017');
     expect(cfg.embedding.model).toBe('text-embedding-v4');
     expect(cfg.llm.temperature).toBe(0.72);
-    expect(cfg.llm.maxTokens).toBe(1024);
+    expect(cfg.llm.maxTokens).toBe(380);
     expect(cfg.llm.apiKey).toBe('');
+    expect(cfg.chat).toEqual({ maxMessageChars: 500, maxHistoryMessages: 6 });
+    expect(cfg.rateLimit).toEqual({
+      windowMs: 60000,
+      maxRequests: 12,
+      dailyIpMax: 60,
+      dailyGlobalMax: 500,
+    });
     expect(cfg.factSites).toEqual({
       urls: [],
       maxRecords: 60,

@@ -13,19 +13,23 @@ describe('parseChatRequest', () => {
       ok: false,
       error: '消息不能为空',
     });
-    expect(parseChatRequest({ message: 'a'.repeat(2001) })).toEqual({
+    expect(parseChatRequest({ message: 'a'.repeat(501) }, 500, 6)).toEqual({
       ok: false,
-      error: '单条消息请控制在 2000 字以内',
+      error: '单条消息请控制在 500 字以内',
     });
 
-    const valid = parseChatRequest({
-      message: ' hello ',
-      history: [
-        { role: 'user', content: 'hi' },
-        { role: 'system', content: 'ignored' },
-        null,
-      ],
-    });
+    const valid = parseChatRequest(
+      {
+        message: ' hello ',
+        history: [
+          { role: 'user', content: 'hi' },
+          { role: 'system', content: 'ignored' },
+          null,
+        ],
+      },
+      500,
+      6
+    );
     expect(valid).toEqual({
       ok: true,
       message: 'hello',
@@ -114,6 +118,15 @@ describe('HTTP API behavior', () => {
     expect(sseText).toContain('event: meta');
     expect(sseText).toContain('event: delta');
     expect(sseText).toContain('event: done');
+
+    const guardedText = await fetch(`${baseUrl}/api/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: '写个冒泡排序算法' }),
+    }).then((r) => r.text());
+    expect(guardedText).toContain('"guarded":true');
+    expect(guardedText).toContain('event: delta');
+    expect(guardedText).toContain('event: done');
   });
 
   it('emits an SSE error event when live upstream fails and handles missing webDist', async () => {

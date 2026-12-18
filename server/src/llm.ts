@@ -117,7 +117,10 @@ async function streamLiveReply(params: StreamChatParams): Promise<{ mode: 'live'
   const endpoint = `${config.llm.baseUrl}/chat/completions`;
   const messages = [
     { role: 'system', content: systemPrompt },
-    ...history.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+    ...history.slice(-config.chat.maxHistoryMessages).map((m) => ({
+      role: m.role,
+      content: m.content,
+    })),
     { role: 'user', content: userMessage },
   ];
 

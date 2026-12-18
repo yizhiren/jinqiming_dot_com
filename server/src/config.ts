@@ -28,6 +28,12 @@ export interface AppConfig {
   rateLimit: {
     windowMs: number;
     maxRequests: number;
+    dailyIpMax: number;
+    dailyGlobalMax: number;
+  };
+  chat: {
+    maxMessageChars: number;
+    maxHistoryMessages: number;
   };
   factSites: {
     urls: string[];
@@ -89,7 +95,7 @@ function loadLlmConfig(env: NodeJS.ProcessEnv): AppConfig['llm'] {
     model: env.LLM_MODEL || 'deepseek-v4.1-flash-1017',
     apiKey: (env.LLM_API_KEY || '').trim(),
     temperature: parseNumber(env.LLM_TEMPERATURE, 0.72),
-    maxTokens: parsePositiveInt(env.LLM_MAX_TOKENS, 1024),
+    maxTokens: parsePositiveInt(env.LLM_MAX_TOKENS, 380),
     timeoutMs: parsePositiveInt(env.LLM_TIMEOUT_MS, 60000),
   };
 }
@@ -123,7 +129,13 @@ export function loadAppConfig(
     embedding: loadEmbeddingConfig(env, llm),
     rateLimit: {
       windowMs: parsePositiveInt(env.RATE_LIMIT_WINDOW_MS, 60000),
-      maxRequests: parsePositiveInt(env.RATE_LIMIT_MAX_REQUESTS, 20),
+      maxRequests: parsePositiveInt(env.RATE_LIMIT_MAX_REQUESTS, 12),
+      dailyIpMax: parsePositiveInt(env.RATE_LIMIT_DAILY_IP_MAX, 60),
+      dailyGlobalMax: parsePositiveInt(env.RATE_LIMIT_DAILY_GLOBAL_MAX, 500),
+    },
+    chat: {
+      maxMessageChars: parsePositiveInt(env.CHAT_MAX_MESSAGE_CHARS, 500),
+      maxHistoryMessages: parsePositiveInt(env.CHAT_MAX_HISTORY_MESSAGES, 6),
     },
     factSites: loadFactSitesConfig(env),
   };

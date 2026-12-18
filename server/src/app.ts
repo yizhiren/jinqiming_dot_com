@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Request, type Response } from 'express';
 import type { AppConfig } from './config.js';
+import { evaluateGuardrail } from './guardrail.js';
 import { renderIndexHtml } from './html.js';
 import { streamChatReply } from './llm.js';
 import type { KnowledgeEngine } from './rag.js';
@@ -28,20 +29,30 @@ function isChatMessage(item: unknown): item is ChatMessage {
   return validRole && typeof candidate.content === 'string';
 }
 
-function sanitizeHistory(raw: unknown): ChatMessage[] {
+function sanitizeHistory(raw: unknown, maxMessages: number, maxChars: number): ChatMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(isChatMessage)
-    .slice(-10)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+    .slice(-maxMessages)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, maxChars) }));
 }
 
-export function parseChatRequest(body: unknown): ChatParseResult {
+export function parseChatRequest(
+  body: unknown,
+  maxMessageChars = 500,
+  maxHistoryMessages = 6
+): ChatParseResult {
   const record = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const message = typeof record.message === 'string' ? record.message.trim() : '';
   if (!message) return { ok: false, error: '消息不能为空' };
-  if (message.length > 2000) return { ok: false, error: '单条消息请控制在 2000 字以内' };
-  return { ok: true, message, history: sanitizeHistory(record.history) };
+  if (message.length > maxMessageChars) {
+    return { ok: false, error: `单条消息请控制在 ${maxMessageChars} 字以内` };
+  }
+  return {
+    ok: true,
+    message,
+    history: sanitizeHistory(record.history, maxHistoryMessages, maxMessageChars * 2),
+  };
 }
 
 function buildRuntimeStatus(deps: AppDeps): RuntimeStatus {
@@ -114,14 +125,38 @@ function bindAbortOnClose(res: Response, controller: AbortController): void {
   });
 }
 
+function sendGuardedReply(res: Response, deps: AppDeps, reason: string, reply: string): void {
+  writeSseEvent(res, 'meta', {
+    mode: deps.config.llm.apiKey ? 'live' : 'demo',
+    model: deps.config.llm.model,
+    retrievalMs: 0,
+    guarded: true,
+    reason,
+    memories: [],
+  });
+  writeSseEvent(res, 'delta', { text: reply });
+  writeSseEvent(res, 'done', { ok: true });
+}
+
 async function handleChatStream(req: Request, res: Response, deps: AppDeps): Promise<void> {
-  const parsed = parseChatRequest(req.body);
+  const parsed = parseChatRequest(
+    req.body,
+    deps.config.chat.maxMessageChars,
+    deps.config.chat.maxHistoryMessages
+  );
   if (!parsed.ok) {
     res.status(400).json({ error: parsed.error });
     return;
   }
 
   initSseHeaders(res);
+  const decision = evaluateGuardrail(parsed.message, deps.profile.identity.name);
+  if (!decision.allowed) {
+    sendGuardedReply(res, deps, decision.reason, decision.reply);
+    if (!res.writableEnded) res.end();
+    return;
+  }
+
   const controller = new AbortController();
   bindAbortOnClose(res, controller);
 
@@ -175,10 +210,7 @@ export function createApp(deps: AppDeps): express.Express {
     });
   });
 
-  const limiter = createRateLimiter(
-    deps.config.rateLimit.windowMs,
-    deps.config.rateLimit.maxRequests
-  );
+  const limiter = createRateLimiter(deps.config.rateLimit);
   app.post('/api/chat', limiter, (req, res) => {
     void handleChatStream(req, res, deps);
   });

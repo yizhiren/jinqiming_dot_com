@@ -114,6 +114,7 @@ describe('KnowledgeEngine', () => {
       expect(prompt).toContain('Domain=demo.example.com');
       expect(prompt).toContain('系统架构核心是划清边界');
       expect(prompt).toContain('哈喽，欢迎来聊！');
+      expect(prompt).toContain('绝对职责边界');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
