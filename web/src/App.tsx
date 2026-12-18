@@ -5,6 +5,14 @@ import { CommandPalette } from './components/CommandPalette';
 import { Footer } from './components/Footer';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
+import {
+  buildModeHistoryPayload,
+  clearModeMessages,
+  getModeMessages,
+  resolveModeKey,
+  updateModeMessages,
+  type ModeHistoryStore,
+} from './modeHistory';
 import type {
   PersonaModeOption,
   ProfileConfig,
@@ -49,15 +57,18 @@ export function App() {
   const [siteStats, setSiteStats] = useState<PublicSiteStats | null>(null);
   const [modes, setModes] = useState<PersonaModeOption[]>([]);
   const [activeMode, setActiveMode] = useState<string>('');
-  const [messages, setMessages] = useState<UIMessage[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [messagesByMode, setMessagesByMode] = useState<ModeHistoryStore>({});
+  const [streamingByMode, setStreamingByMode] = useState<Record<string, boolean>>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('digital_twin_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
 
-  const abortRef = useRef<AbortController | null>(null);
+  const abortByModeRef = useRef<Record<string, AbortController>>({});
+  const currentModeKey = resolveModeKey(activeMode);
+  const messages = getModeMessages(messagesByMode, currentModeKey);
+  const isStreaming = Boolean(streamingByMode[currentModeKey]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -117,21 +128,28 @@ export function App() {
   }, []);
 
   const handleClearChat = useCallback(() => {
-    abortRef.current?.abort();
-    setIsStreaming(false);
-    setMessages([]);
-  }, []);
+    abortByModeRef.current[currentModeKey]?.abort();
+    delete abortByModeRef.current[currentModeKey];
+    setStreamingByMode((prev) => ({ ...prev, [currentModeKey]: false }));
+    setMessagesByMode((prev) => clearModeMessages(prev, currentModeKey));
+  }, [currentModeKey]);
 
   const handleStopStreaming = useCallback(() => {
-    abortRef.current?.abort();
-    setIsStreaming(false);
-    setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
-  }, []);
+    abortByModeRef.current[currentModeKey]?.abort();
+    delete abortByModeRef.current[currentModeKey];
+    setStreamingByMode((prev) => ({ ...prev, [currentModeKey]: false }));
+    setMessagesByMode((prev) =>
+      updateModeMessages(prev, currentModeKey, (list) =>
+        list.map((m) => (m.streaming ? { ...m, streaming: false } : m))
+      )
+    );
+  }, [currentModeKey]);
 
   const handleSendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || isStreaming) return;
+      const targetMode = currentModeKey;
+      if (!text || streamingByMode[targetMode]) return;
 
       // Local geek slash commands
       const lower = text.toLowerCase();
@@ -148,25 +166,24 @@ export function App() {
       );
       if (matchedLink) {
         window.open(matchedLink.url, '_blank', 'noopener,noreferrer');
-        setMessages((prev) => [
-          ...prev,
-          { id: uid(), role: 'user', content: text, createdAt: Date.now() },
-          {
-            id: uid(),
-            role: 'assistant',
-            content: `已为你打开 **${matchedLink.label}**：[${matchedLink.shortLabel}](${matchedLink.url})${
-              matchedLink.badge ? `（${matchedLink.badge}）` : ''
-            }`,
-            createdAt: Date.now(),
-          },
-        ]);
+        setMessagesByMode((prev) =>
+          updateModeMessages(prev, targetMode, (list) => [
+            ...list,
+            { id: uid(), role: 'user', content: text, createdAt: Date.now() },
+            {
+              id: uid(),
+              role: 'assistant',
+              content: `已为你打开 **${matchedLink.label}**：[${matchedLink.shortLabel}](${matchedLink.url})${
+                matchedLink.badge ? `（${matchedLink.badge}）` : ''
+              }`,
+              createdAt: Date.now(),
+            },
+          ])
+        );
         return;
       }
 
-      const historyPayload = messages
-        .filter((m) => !m.error && m.content.trim().length > 0)
-        .slice(-10)
-        .map((m) => ({ role: m.role, content: m.content }));
+      const historyPayload = buildModeHistoryPayload(messagesByMode, targetMode, 10);
 
       const userMsg: UIMessage = {
         id: uid(),
@@ -183,11 +200,13 @@ export function App() {
         streaming: true,
       };
 
-      setMessages((prev) => [...prev, userMsg, assistantMsg]);
-      setIsStreaming(true);
+      setMessagesByMode((prev) =>
+        updateModeMessages(prev, targetMode, (list) => [...list, userMsg, assistantMsg])
+      );
+      setStreamingByMode((prev) => ({ ...prev, [targetMode]: true }));
 
       const controller = new AbortController();
-      abortRef.current = controller;
+      abortByModeRef.current[targetMode] = controller;
 
       try {
         const response = await fetch('/api/chat', {
@@ -243,18 +262,22 @@ export function App() {
               try {
                 const payload = JSON.parse(payloadStr) as Record<string, unknown>;
                 if (currentEvent === 'meta') {
-                  setMessages((prev) =>
-                    prev.map((m) =>
-                      m.id === assistantId
-                        ? { ...m, meta: payload as unknown as UIMessage['meta'] }
-                        : m
+                  setMessagesByMode((prev) =>
+                    updateModeMessages(prev, targetMode, (list) =>
+                      list.map((m) =>
+                        m.id === assistantId
+                          ? { ...m, meta: payload as unknown as UIMessage['meta'] }
+                          : m
+                      )
                     )
                   );
                 } else if (currentEvent === 'delta' && typeof payload.text === 'string') {
                   const chunk = payload.text;
-                  setMessages((prev) =>
-                    prev.map((m) =>
-                      m.id === assistantId ? { ...m, content: m.content + chunk } : m
+                  setMessagesByMode((prev) =>
+                    updateModeMessages(prev, targetMode, (list) =>
+                      list.map((m) =>
+                        m.id === assistantId ? { ...m, content: m.content + chunk } : m
+                      )
                     )
                   );
                 } else if (currentEvent === 'error' && typeof payload.message === 'string') {
@@ -273,27 +296,42 @@ export function App() {
       } catch (err) {
         if (!controller.signal.aborted) {
           const message = err instanceof Error ? err.message : '连接中断，请重试';
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId
-                ? {
-                    ...m,
-                    content: m.content || `⚠️ ${message}`,
-                    error: !m.content,
-                    streaming: false,
-                  }
-                : m
+          setMessagesByMode((prev) =>
+            updateModeMessages(prev, targetMode, (list) =>
+              list.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content || `⚠️ ${message}`,
+                      error: !m.content,
+                      streaming: false,
+                    }
+                  : m
+              )
             )
           );
         }
       } finally {
-        setIsStreaming(false);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m))
+        if (abortByModeRef.current[targetMode] === controller) {
+          delete abortByModeRef.current[targetMode];
+        }
+        setStreamingByMode((prev) => ({ ...prev, [targetMode]: false }));
+        setMessagesByMode((prev) =>
+          updateModeMessages(prev, targetMode, (list) =>
+            list.map((m) => (m.id === assistantId ? { ...m, streaming: false } : m))
+          )
         );
       }
     },
-    [activeMode, handleClearChat, handleToggleTheme, isStreaming, messages, profile.links]
+    [
+      activeMode,
+      currentModeKey,
+      handleClearChat,
+      handleToggleTheme,
+      messagesByMode,
+      profile.links,
+      streamingByMode,
+    ]
   );
 
   if (isAdminRoute) {
