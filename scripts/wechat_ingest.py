@@ -187,7 +187,9 @@ def partition_chats_by_mode(
     chat_names: dict[str, str],
     mode_specs: dict[str, list[str]],
     default_mode: str = "work",
+    exclude_names: set[str] | None = None,
 ) -> dict[str, dict[str, list[dict[str, Any]]]]:
+    excluded = {n.strip() for n in (exclude_names or set()) if n.strip()}
     name_to_mode: dict[str, str] = {}
     grouped: dict[str, dict[str, list[dict[str, Any]]]] = {default_mode: {}}
     for mode_id, exact_names in mode_specs.items():
@@ -196,7 +198,10 @@ def partition_chats_by_mode(
             name_to_mode[exact.strip()] = mode_id
 
     for chat_id, msgs in chats_msgs.items():
-        target_mode = name_to_mode.get(chat_names.get(chat_id, "").strip(), default_mode)
+        cname = chat_names.get(chat_id, "").strip()
+        if cname in excluded:
+            continue
+        target_mode = name_to_mode.get(cname, default_mode)
         grouped[target_mode][chat_id] = msgs
     return grouped
 
@@ -626,6 +631,7 @@ def main() -> int:
         help="Repeatable mode mapping: mode_id=ExactChatName1,ExactChatName2 (unmatched private chats go to --default-mode)",
     )
     parser.add_argument("--default-mode", default="work", help="Default mode for unmatched chats when using --mode-spec")
+    parser.add_argument("--exclude-chat", default="", help="Comma-separated exact chat names to exclude completely")
     parser.add_argument("--stage-dir", default="./instance/wechat_staging", help="Staging directory for review")
     parser.add_argument("--merge-staging", help="Merge reviewed staging dir into --output-dir/memories.jsonl")
     parser.add_argument("--output-dir", default="./instance", help="Target instance directory (gitignored)")
@@ -647,12 +653,15 @@ def main() -> int:
         return 1
 
     extra_words = [w.strip() for w in args.redact_words.split(",") if w.strip()]
+    exclude_names = {n.strip() for n in args.exclude_chat.split(",") if n.strip()}
     stage_dir = Path(args.stage_dir).expanduser().resolve()
     mode_specs = _parse_mode_specs(args.mode_spec)
 
     if input_path.suffix.lower() == ".db" and mode_specs:
         chats_msgs, chat_names, contact_names = load_sqlite_chats_with_names(input_path, only_private=args.only_private)
-        grouped = partition_chats_by_mode(chats_msgs, chat_names, mode_specs, default_mode=args.default_mode)
+        grouped = partition_chats_by_mode(
+            chats_msgs, chat_names, mode_specs, default_mode=args.default_mode, exclude_names=exclude_names
+        )
         records, reports = extract_multi_mode_records(
             grouped, extra_words, contact_names, max_per_mode=args.max_records, max_per_chat=args.max_per_chat
         )

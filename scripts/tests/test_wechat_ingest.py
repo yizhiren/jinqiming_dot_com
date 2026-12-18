@@ -158,9 +158,10 @@ class WeChatIngestTests(unittest.TestCase):
                 chat_names,
                 mode_specs={"friend": ["Bob"]},
                 default_mode="work",
+                exclude_names={"Bob哥哥"},
             )
             self.assertEqual(set(grouped["friend"].keys()), {"u_bob"})
-            self.assertIn("u_bob2", grouped["work"])
+            self.assertNotIn("u_bob2", grouped["work"])
             self.assertIn("u_alice", grouped["work"])
 
             stage_dir = root / "stage_modes"
