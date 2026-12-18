@@ -143,16 +143,6 @@ function selectModeStyles<T extends { item: IndexedMemory }>(
   return (shared.length > 0 ? shared : styleEntries).slice(0, maxStyles);
 }
 
-function buildModeHeader(mode: PersonaModeConfig | null): string {
-  if (!mode) return '';
-  const desc = mode.description ? `（${mode.description}）` : '';
-  const phrases =
-    mode.catchphrases && mode.catchphrases.length > 0
-      ? `\n该模式常用口癖参考：${mode.catchphrases.join('、')}`
-      : '';
-  return `\n\n【当前对话模式】${mode.label}模式${desc}，请严格按此模式的语气与亲疏分寸回复。${phrases}`;
-}
-
 export class KnowledgeEngine {
   private readonly config: AppConfig;
   private readonly domain: string;
@@ -353,12 +343,12 @@ export class KnowledgeEngine {
 
     const facts = scored.filter((s) => s.item.record.type === 'fact').slice(0, options?.maxFacts ?? 4);
     const allStyles = scored.filter((s) => s.item.record.type === 'style');
-    const styles = selectModeStyles(allStyles, resolvedMode?.id, options?.maxStyles ?? 3);
+    const styles = selectModeStyles(allStyles, resolvedMode?.id, options?.maxStyles ?? 5);
 
     const hits: RetrievedMemory[] = [...facts, ...styles]
       .filter((entry) => entry.score > 0.04)
       .sort((a, b) => b.score - a.score)
-      .slice(0, 5)
+      .slice(0, 6)
       .map((entry) => ({
         id: entry.item.record.id,
         type: entry.item.record.type,
@@ -391,6 +381,6 @@ export class KnowledgeEngine {
       .replaceAll('{{voiceStyleBullets}}', voiceStyleBullets)
       .replaceAll('{{factMemories}}', formatFacts(facts))
       .replaceAll('{{styleExamples}}', formatStyles(styles, p.name));
-    return `${basePrompt}${buildModeHeader(activeMode)}\n\n${buildScopeGuardBlock(p.name)}`;
+    return `${basePrompt}\n\n${buildScopeGuardBlock(p.name)}`;
   }
 }

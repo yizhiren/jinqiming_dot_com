@@ -200,9 +200,9 @@ describe('KnowledgeEngine', () => {
           identitySummary: 'Private Lin',
           defaultMode: 'work',
           modes: [
-            { id: 'work', label: '工作', description: '工程讨论', voiceStyle: ['结构清晰简洁。'] },
-            { id: 'friend', label: '朋友', description: '轻松吐槽', voiceStyle: ['随意幽默一点。'] },
-            { id: 'family', label: '亲人', description: '温和关心', voiceStyle: ['语气柔和耐心。'] },
+            { id: 'work', label: '工作', description: '工程讨论' },
+            { id: 'friend', label: '朋友', description: '轻松吐槽' },
+            { id: 'family', label: '亲人', description: '温和关心' },
           ],
           voiceStyle: ['自然说话。'],
           catchphrases: [],
@@ -259,10 +259,11 @@ describe('KnowledgeEngine', () => {
       const unknownRes = await engine.retrieve('方案怎么定', { mode: 'non-existent' });
       expect(unknownRes.styles.map((s) => s.id)).toEqual(['s-work']);
 
+      // Prompt must NOT cheat by leaking UI mode label/description; style comes purely from RAG examples
       const friendPrompt = engine.buildSystemPrompt(friendRes.facts, friendRes.styles, 'friend');
-      expect(friendPrompt).toContain('朋友');
-      expect(friendPrompt).toContain('随意幽默一点');
-      expect(friendPrompt).not.toContain('语气柔和耐心');
+      expect(friendPrompt).toContain('别提了，先躺平再说。');
+      expect(friendPrompt).not.toContain('轻松吐槽');
+      expect(friendPrompt).not.toContain('当前对话模式');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
