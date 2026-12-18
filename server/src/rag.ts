@@ -143,6 +143,14 @@ function selectModeStyles<T extends { item: IndexedMemory }>(
   return (shared.length > 0 ? shared : styleEntries).slice(0, maxStyles);
 }
 
+function toModeOption(mode: PersonaModeConfig): PersonaModeOption {
+  const option: PersonaModeOption = { id: mode.id, label: mode.label };
+  if (mode.description) option.description = mode.description;
+  if (mode.chat) option.chat = mode.chat;
+  if (mode.starterPrompts?.length) option.starterPrompts = mode.starterPrompts;
+  return option;
+}
+
 export class KnowledgeEngine {
   private readonly config: AppConfig;
   private readonly domain: string;
@@ -301,11 +309,7 @@ export class KnowledgeEngine {
 
   public getModes(): { defaultMode: string; modes: PersonaModeOption[] } {
     const rawModes = Array.isArray(this.persona.modes) ? this.persona.modes : [];
-    const modes: PersonaModeOption[] = rawModes.map((m) => ({
-      id: m.id,
-      label: m.label,
-      ...(m.description ? { description: m.description } : {}),
-    }));
+    const modes: PersonaModeOption[] = rawModes.map(toModeOption);
     const defaultMode =
       this.persona.defaultMode && modes.some((m) => m.id === this.persona.defaultMode)
         ? this.persona.defaultMode

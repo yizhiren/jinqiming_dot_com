@@ -27,6 +27,8 @@ export interface PersonaModeOption {
   id: string;
   label: string;
   description?: string;
+  chat?: Partial<ProfileChatConfig>;
+  starterPrompts?: StarterPrompt[];
 }
 
 export interface ProfileFooterConfig {

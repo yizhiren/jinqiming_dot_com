@@ -201,7 +201,17 @@ describe('KnowledgeEngine', () => {
           defaultMode: 'work',
           modes: [
             { id: 'work', label: '工作', description: '工程讨论' },
-            { id: 'friend', label: '朋友', description: '轻松吐槽' },
+            {
+              id: 'friend',
+              label: '朋友',
+              description: '轻松吐槽',
+              chat: {
+                welcomeHeading: '有事直说，没事闲聊。',
+                welcomeIntro: '朋友日常闲聊。',
+                inputPlaceholder: '随便聊点什么…',
+              },
+              starterPrompts: [{ label: '约咖啡', prompt: '周末有空喝咖啡吗' }],
+            },
             { id: 'family', label: '亲人', description: '温和关心' },
           ],
           voiceStyle: ['自然说话。'],
@@ -245,6 +255,9 @@ describe('KnowledgeEngine', () => {
       const modesInfo = engine.getModes();
       expect(modesInfo.defaultMode).toBe('work');
       expect(modesInfo.modes.map((m) => m.id)).toEqual(['work', 'friend', 'family']);
+      expect(modesInfo.modes[1]?.chat?.welcomeHeading).toBe('有事直说，没事闲聊。');
+      expect(modesInfo.modes[1]?.starterPrompts).toEqual([{ label: '约咖啡', prompt: '周末有空喝咖啡吗' }]);
+      expect(modesInfo.modes[0]?.chat).toBeUndefined();
 
       // Friend mode retrieves shared facts + ONLY friend styles
       const friendRes = await engine.retrieve('聊聊架构和周末', { mode: 'friend' });

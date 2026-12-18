@@ -38,6 +38,15 @@ export const ChatStage: React.FC<ChatStageProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  const activeModeOption = modes.find((m) => m.id === activeMode);
+  const welcomeHeading = activeModeOption?.chat?.welcomeHeading || profile.chat.welcomeHeading;
+  const welcomeIntro = activeModeOption?.chat?.welcomeIntro || profile.chat.welcomeIntro;
+  const inputPlaceholder = activeModeOption?.chat?.inputPlaceholder || profile.chat.inputPlaceholder;
+  const starterPrompts =
+    activeModeOption?.starterPrompts && activeModeOption.starterPrompts.length > 0
+      ? activeModeOption.starterPrompts
+      : profile.starterPrompts;
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -166,19 +175,19 @@ export const ChatStage: React.FC<ChatStageProps> = ({
             </div>
 
             <h2 className="m-0 text-2xl font-semibold tracking-tight sm:text-[28px]">
-              {profile.chat.welcomeHeading}
+              {welcomeHeading}
             </h2>
 
             <p
               className="mt-3 mb-0 max-w-xl text-[14.5px] leading-relaxed"
               style={{ color: 'var(--text-secondary)' }}
             >
-              {profile.chat.welcomeIntro}
+              {welcomeIntro}
             </p>
 
             {/* Starter Prompts Grid */}
             <div className="mt-7 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {profile.starterPrompts.map((item) => (
+              {starterPrompts.map((item) => (
                 <button
                   key={item.label}
                   type="button"
@@ -327,7 +336,7 @@ export const ChatStage: React.FC<ChatStageProps> = ({
               resizeTextarea();
             }}
             onKeyDown={handleKeyDown}
-            placeholder={profile.chat.inputPlaceholder}
+            placeholder={inputPlaceholder}
             className="max-h-[150px] flex-1 resize-none border-0 bg-transparent py-1 text-[14px] leading-relaxed outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
