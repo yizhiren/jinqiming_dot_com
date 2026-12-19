@@ -1,5 +1,5 @@
 import React from 'react';
-import { Command, Moon, Sun, Terminal } from 'lucide-react';
+import { ArrowUpRight, Command, Github, Moon, Sun, Terminal } from 'lucide-react';
 import type { ProfileConfig, RuntimeStatus } from '../types';
 
 interface HeaderProps {
@@ -72,6 +72,28 @@ export const Header: React.FC<HeaderProps> = ({
             >
               {profile.site.notice}
             </span>
+          )}
+
+          {profile.site.openSourceUrl && (
+            <a
+              href={profile.site.openSourceUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-mono-geek inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] transition-colors hover:opacity-90"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)',
+              }}
+              title="本主页使用的系统已开源，点击前往 GitHub 查看源码"
+            >
+              <Github className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+              <span className="hidden sm:inline">
+                {profile.site.openSourceLabel || '本主页已开源'}
+              </span>
+              <span className="sm:hidden">开源</span>
+              <ArrowUpRight className="h-3 w-3 opacity-60" />
+            </a>
           )}
 
           <button

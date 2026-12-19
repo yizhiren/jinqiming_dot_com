@@ -5,6 +5,8 @@
     "description": "Personal homepage and AI digital twin powered by private memory RAG.",
     "subtitle": "Software Architect / Builder",
     "notice": "Demo Template · Configure instance/profile.json",
+    "openSourceUrl": "",
+    "openSourceLabel": "本主页已开源",
     "footer": {
       "copyright": "© 2026 example.com",
       "icp": "",

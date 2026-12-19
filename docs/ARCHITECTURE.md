@@ -77,8 +77,8 @@ flowchart TB
 - `GET /` / `GET /admin`：服务端注入 `profile.json` 元信息返回前端 SPA（`/admin` 为隐藏后台控制台路由）。
 - `GET /healthz`：健康检查与运行遥测（`mode`、`model`、`profileSource`、`knowledgeSource`、`memoryCounts`）。
 - `GET /api/profile`：记录一次访问统计（`?track=0` 跳过计数），下发 `profile.json`（含外链、Footer 备案配置）、运行时状态与公开访问计数 `stats`。
-- `POST /api/chat`：请求体 `{ message, history }`，返回 `text/event-stream`：
-  - `event: meta` — 检索耗时与命中的记忆片段（前端可折叠展示 `memory_hit`）
+- `POST /api/chat`：请求体 `{ message, history, mode }`，按 `mode` 配置的 `backend` 分流至 **主模型 + RAG** 或 **个人 LoRA 端点**，返回 `text/event-stream`：
+  - `event: meta` — 实际路由后端（`primary` / `lora`）、模型名、当前模式与检索耗时（不向公网暴露私有记忆预览）
   - `event: delta` — 模型增量文本分片
   - `event: done` / `event: error` — 结束或异常通知
 - `GET /api/admin/overview` & `POST /api/admin/sync`：需 `Authorization: Bearer <ADMIN_TOKEN>`，返回访问 7 日趋势、最近访客提问日志、各知识源条数/更新时间与进程遥测，并支持触发立即同步外部知识源与向量刷新。
@@ -124,7 +124,7 @@ sequenceDiagram
     E-->>S: 返回浮点数向量 (失败时自动退化为纯 BM25)
     Note over S: 3. 本机内存双路融合打分 (<1ms)<br/>总分 = 0.68 × 余弦相似度 + 0.32 × BM25<br/>取 Top-4 fact + Top-3 style
     Note over S: 4. 组装消息并强制追加职责红线 (保留原提问)<br/>[system(人设+记忆+绝对职责边界), ...history, user(原提问)]
-    S-->>U: SSE event: meta (下发 memory_hit 溯源与耗时)
+    S-->>U: SSE event: meta (下发路由后端、模式与检索耗时)
     S->>L: 5. 流式调用 /chat/completions (max_tokens<=2048)
     loop 逐片流式返回
         L-->>S: delta 文本增量
@@ -164,6 +164,6 @@ sequenceDiagram
 
 ### 5. 演进扩展点
 
-- **云端微调模型（SFT / LoRA）**：只需修改 `.env` 中的 `LLM_MODEL` 并重建容器，无需改动代码。
+- **多模式双引擎分流（RAG + 个人 LoRA）**：在 `instance/persona.json` 中为闲聊模式声明 `"backend": "lora"` 并在 `.env` 配置 `LORA_MODEL`（支持本机 `mlx-lm` 或阿里云百炼 `plan: "lora"` 按量部署，默认关闭思考链 `LORA_ENABLE_THINKING=false`），即可在不改动代码的情况下让知识问答走标准大模型 + RAG、日常闲聊直连个人风格 LoRA；详见 [`docs/LORA_GUIDE.md`](LORA_GUIDE.md)。
 - **外部站点事实自动同步**：在 `.env` 中配置 `FACT_SITE_URLS`（支持逗号分隔多个博客、应用站点及 GitHub 主页 URL），服务启动后后台自动拉取公开仓库列表或按 `/facts.json -> /llms.txt -> /search.json -> RSS/Atom -> HTML` 级联提取公开知识作为 `fact` 记忆，按源独立持久化缓存并按 `FACT_SITE_REFRESH_HOURS` 定时刷新。
 - **工具调用扩展**：当前为无副作用的记忆对话 Agent；如需扩展实时查询能力，可在 `server/src/llm.ts` 接入 OpenAI `tools` 循环，并在 SSE 协议中新增 `tool` 事件。

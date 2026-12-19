@@ -47,6 +47,8 @@ export interface ProfileConfig {
     description: string;
     subtitle: string;
     notice?: string;
+    openSourceUrl?: string;
+    openSourceLabel?: string;
     footer?: ProfileFooterConfig;
   };
   identity: {

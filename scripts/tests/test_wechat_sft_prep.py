@@ -196,9 +196,9 @@ class WeChatSftPrepTests(unittest.TestCase):
             rag_anchors = [
                 {
                     "mode": "work",
-                    "facts": ["画匠（huajiang.tv）是自主 Agent 驱动的 AI 影片创作工作台。"],
-                    "user": "画匠是什么？",
-                    "assistant": "自主 Agent 驱动的 AI 影片工作台，域名 huajiang.tv。",
+                    "facts": ["示例应用（app.example.com）是自主 Agent 驱动的创作工作台。"],
+                    "user": "你的示例应用是什么？",
+                    "assistant": "自主 Agent 驱动的创作工作台，域名 app.example.com。",
                 },
                 {
                     "mode": "work",
@@ -233,7 +233,7 @@ class WeChatSftPrepTests(unittest.TestCase):
                 for m in row["messages"]:
                     self.assertNotIn("<draft>", m["content"])
             self.assertIn("mode:partner", sys_prompts)
-            self.assertTrue(any("[已知事实]" in sp and "huajiang.tv" in sp for sp in sys_prompts))
+            self.assertTrue(any("[已知事实]" in sp and "app.example.com" in sp for sp in sys_prompts))
             self.assertIn("mode:work", sys_prompts)
             # Scheme-2 directory must stay untouched
             self.assertFalse((root / "train.jsonl").exists())

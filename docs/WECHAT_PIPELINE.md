@@ -1,6 +1,10 @@
-# 微信聊天记录脱敏与数字分身语感导入指南
+# 个人对话语料本地脱敏与 RAG 语感导入指南
 
-本框架将所有个人配置与私有记忆收敛在 **`instance/`** 目录中（已在 `.gitignore` 中严格忽略），**严禁将原始微信导出文件、`instance/wechat_staging/` 或 `instance/` 提交到公开 Git 仓库**。
+> [!IMPORTANT]
+> **合规与隐私声明**
+> - 本文档仅说明如何对**合规准备的个人对话数据**执行本地脱敏、人工审核与导入，**不涉及任何即时通讯软件聊天记录的导出或解密方法**。
+> - 本框架将所有个人配置与私有记忆收敛在 **`instance/`** 目录中（已在 `.gitignore` 中严格忽略），**严禁将原始对话文件、`instance/wechat_staging/` 或 `instance/` 提交到公开 Git 仓库**。
+> - 若你希望通过微调获得更自然的个人口语风格（推荐方案），请直接阅读 [**个人对话 LoRA 训练与双引擎接入指南**](LORA_GUIDE.md)。
 
 所有清洗、脱敏、审核与合并操作都在本地电脑完成，最终仅将人工审核通过后的 `instance/` 同步到服务器。
 
@@ -9,7 +13,7 @@
 ## 整体流程（先审核、再安全合并）
 
 ```
-本地微信导出 (wechat.db / CSV / JSON / TXT)
+本地整理好的标准对话数据 (SQLite / CSV / JSON / TXT)
   -> scripts/wechat_ingest.py (--only-private --stage-dir ./instance/wechat_staging)
   -> 本地生成审核清单 instance/wechat_staging/review_candidates.md + 语感报告 style_report.json
   -> 人工审阅并删除不想公开的条目
@@ -20,7 +24,7 @@
 
 ## 第一步：本地脱敏提取到待审区（支持多模式分流）
 
-支持直读解密后的标准 SQLite 汇总库（`wechat.db`，含 `contacts`/`chats`/`messages` 表）以及 CSV/JSON/TXT；可通过重复 `--mode-spec` 将指定联系人精准分流到独立模式（如工作 / 朋友 / 亲人 / 情侣），其余私聊自动归入 `--default-mode`：
+支持直读标准结构的 SQLite 对话库（含 `contacts`/`chats`/`messages` 表）以及 CSV/JSON/TXT；可通过重复 `--mode-spec` 将指定联系人精准分流到独立模式（如工作 / 朋友 / 亲人 / 情侣），其余私聊自动归入 `--default-mode`：
 
 ```bash
 python3 scripts/wechat_ingest.py \

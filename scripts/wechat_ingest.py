@@ -5,7 +5,7 @@ Local WeChat Chat History -> Sanitized Knowledge Base & SFT Staging Pipeline
 Runs strictly locally on your computer. Never commit raw WeChat exports or instance/ to Git!
 Supports:
   - SQLite 3 exports (wechat.db with contacts/chats/messages tables; supports --only-private)
-  - CSV exports (MemoTrace / WeChatMsg / PyWxDump / chatlog)
+  - Standard CSV dialogue files (sender / content / timestamp columns)
   - JSON / TXT exports
 
 Recommended privacy-first workflow (review before publishing):
