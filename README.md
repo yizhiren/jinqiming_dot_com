@@ -86,5 +86,4 @@ npm run build        # 生产构建
 
 - **网站架构与对话回复原理**：[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **个人对话 LoRA 训练与双引擎接入指南**：[`docs/LORA_GUIDE.md`](docs/LORA_GUIDE.md)
-- **本地对话语料脱敏与 RAG 导入（可选）**：[`docs/WECHAT_PIPELINE.md`](docs/WECHAT_PIPELINE.md)
 - **开源协议**：[MIT License](LICENSE)

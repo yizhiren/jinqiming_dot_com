@@ -150,16 +150,18 @@ sequenceDiagram
 | `instance/memories.jsonl` | 记忆库：`type: "fact"`（事实与观点）+ `type: "style"`（真实问答语感样本） |
 | `cache/embeddings.json` | 自动生成的增量向量缓存（按 `EMBEDDING_MODEL` 与内容哈希维护，缺省时退化为纯 BM25） |
 
-### 4. 离线记忆生产边界（隐私隔离）
+### 4. 离线个人风格 LoRA 生产边界（隐私隔离）
+
+日常语感推荐通过**个人闲聊 LoRA**承载，而非将私密聊天记录直接塞进公网 RAG；所有语料清洗与审核均在本地完成（详见 [`docs/LORA_GUIDE.md`](LORA_GUIDE.md)）：
 
 ```
-本地原始聊天导出 / 公开文章（仅本地电脑）
-  └─> scripts/wechat_ingest.py
-        ├─ PII 自动打码（手机 / 身份证 / 验证码 / 密钥 / 自定义词）
-        ├─ 噪声过滤 + 90s 连续气泡合并
-        ├─ 输出 instance/memories.jsonl + style_report.json
-        └─ 可选 --embed 调用云端接口生成 instance/embeddings.json
-  └─> 人工抽检 -> 直接同步至服务器 ./instance/（不经过公开 Git 仓库）
+本地合规整理的个人对话语料（仅本地电脑，不进 Git）
+  └─> scripts/wechat_sft_prep.py extract
+        ├─ 仅提取 1 对 1 私聊 · 25s 连发合并 · 2-6 轮紧凑窗口
+        ├─ 硬性 PII / 敏感词 / 联系人姓名索引预过滤
+        └─ 按 --shard-size 分片输出待审候选（不截断单段对话）
+  └─> 人工 / AI 隐私与连贯性复审（压制单字敷衍词 <= 5%）
+  └─> 本机 mlx-lm 盲测 / 云端百炼 LoRA 按 Token 计费部署 -> 仅将 deployed_model ID 写入 .env
 ```
 
 ### 5. 演进扩展点

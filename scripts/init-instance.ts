@@ -116,7 +116,7 @@ async function main() {
     console.log('\n下一步：');
     console.log('  1. 本地开发：终端 1 运行 `npm run dev:server`，终端 2 运行 `npm run dev:web`');
     console.log('  2. Docker 部署：运行 `docker compose up -d --build`（默认监听 8088 端口）');
-    console.log('  3. 导入微信记录：参考 docs/WECHAT_PIPELINE.md\n');
+    console.log('  3. 定制个人闲聊 LoRA（可选）：参考 docs/LORA_GUIDE.md\n');
   } finally {
     prompter.close();
   }
